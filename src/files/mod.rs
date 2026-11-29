@@ -35,9 +35,17 @@ pub fn is_scan_target(path: &Path) -> bool {
 }
 
 /// Markdown document.
+///
+/// The extension is classified with its name padding removed, for the reason
+/// `languages::without_name_padding` states: a staged `doc.md ` is a markdown
+/// document the commit records, and `Path::extension` answering `"md "` dropped
+/// it from `lint-docs --staged` unanalyzed while the run reported clean.
 pub fn is_markdown(path: &Path) -> bool {
     path.extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("md"))
+        .and_then(|extension| extension.to_str())
+        .is_some_and(|extension| {
+            languages::without_name_padding(extension).eq_ignore_ascii_case("md")
+        })
 }
 
 /// Hardcoded ignored dirs that belong to no single language: VCS metadata,

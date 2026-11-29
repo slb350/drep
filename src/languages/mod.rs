@@ -29,13 +29,44 @@ fn detect_index(path: &Path) -> Option<usize> {
     // Extension first, whole name second, and never the other way round: a
     // name match must not shadow a language that claims the suffix, or a file
     // called `Dockerfile.ts` would stop being TypeScript.
-    if let Some(ext) = path.extension().and_then(|e| e.to_str())
+    //
+    // Both lookups classify the name with its padding removed, for the reason
+    // [`without_name_padding`] states. The stem rule alone keeps the name as
+    // spelled: its variant is a free-form suffix, and re-reading it against a
+    // trimmed name would change which names it claims (`Dockerfile. ` is a
+    // non-empty variant today) rather than only add tolerance.
+    if let Some(ext) = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(without_name_padding)
         && let Some(index) = by_extension(ext)
     {
         return Some(index);
     }
     let name = path.file_name()?.to_str()?;
-    by_filename(name).or_else(|| by_filename_stem(name))
+    by_filename(without_name_padding(name)).or_else(|| by_filename_stem(name))
+}
+
+/// `name` with the bytes that carry no file-type information removed: ASCII
+/// whitespace and ASCII control characters around it.
+///
+/// A name under review is chosen by the commit being reviewed, and git hands
+/// drep its bytes back exactly as they were spelled - a trailing space
+/// *unquoted*, because git's quoting table never quotes the space, and every
+/// other padding byte quoted and reversed by `diff::quoting::decode`. So
+/// `evil.py ` and `Dockerfile\u{b}` reach classification as the registered
+/// `evil.py` and `Dockerfile` wearing attacker-chosen padding, and keeping the
+/// padding there (`Path::extension` answers `"py "`) drops the file from every
+/// review mode with no hunk and no failure - the silent pass this registry
+/// exists to refuse. Padding is not spelling, exactly as case is not: the same
+/// tolerance the registry already extends to case.
+///
+/// `pub(crate)` because `files::is_markdown` answers the same question for the
+/// other file class, and `runner::markers` for a `*.ext` config marker: one
+/// definition of "the name as classified" keeps the three from disagreeing
+/// about a padded name.
+pub(crate) fn without_name_padding(name: &str) -> &str {
+    name.trim_matches(|character: char| character == ' ' || character.is_ascii_control())
 }
 
 /// Precomputed O(1) lookup tables over [`all_languages`].

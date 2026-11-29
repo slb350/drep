@@ -123,6 +123,23 @@ pub(crate) fn same_directory(left: &Path, right: &Path) -> bool {
             .unwrap_or(false)
 }
 
+/// [`spawn_git`]'s output without the surrounding-whitespace trim, for a
+/// caller that parses git's answer into names.
+///
+/// A name under review may carry whitespace of its own: `--name-only` prints
+/// a leading or trailing space *unquoted*, so trimming the output reads ` doc.md`
+/// as `doc.md` - a different file when both are staged, and a path the index
+/// does not hold when it is not. `--name-only`'s answer is a list of names
+/// rather than one value, and only a value is served by trimming it.
+pub(super) async fn spawn_git_verbatim<S: AsRef<OsStr>>(
+    root: &Path,
+    args: &[S],
+    env: GitEnv<'_>,
+) -> Result<String, GitError> {
+    let stdout = spawn_git_bytes(root, args, env).await?;
+    Ok(String::from_utf8_lossy(&stdout).into_owned())
+}
+
 /// Spawn git in `root` with the environment `env` describes, and return its trimmed output.
 pub(super) async fn spawn_git(
     root: &Path,

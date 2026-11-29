@@ -7,6 +7,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Review can no longer be evaded by a file name that carries padding (ASCII
+  whitespace or control bytes) around its extension or claimed whole name. A
+  branch under review chooses its own file names, and git hands drep those
+  names back exactly as spelled - a trailing space unquoted, every other
+  padding byte quoted and decoded - so a staged `evil.py` whose name ends in
+  a space reached language detection with `Path::extension`'s answer
+  `"py "`, matched no registered language, and left the file with no hunk,
+  no failure and a clean exit: the primary pre-commit gate passed a source
+  file it never reviewed. The same padding defeated `is_markdown` (a staged
+  `doc.md` with a trailing space fell outside the doc gate's file class),
+  the whole-name claims (a padded `Dockerfile` was not a Dockerfile), and
+  `*.csproj` marker discovery (a project file named `Widget.csproj` with a
+  trailing space left `dotnet format` unconfigured and the deterministic
+  layer silently skipped). Every name classification now consults the name
+  with its padding removed, exactly as it already folds case; the one
+  definition is `languages::without_name_padding`.
+- `lint-docs --staged` no longer reads git's name-only listings through the
+  trimming git wrapper. `git diff --name-only` prints a leading or trailing
+  space in a name unquoted, and `spawn_git` trimmed its whole output, so a
+  `doc.md` whose name begins with a space, staged beside the unpadded
+  `doc.md`, arrived as two unpadded lines: both `:0:` reads fetched the
+  benign document while the attacker's was never
+  analyzed, and the run reported clean. The diff queries now read their
+  output verbatim through `spawn_git_verbatim` - a name may legitimately
+  begin or end with whitespace of its own, and only a single-value answer is
+  served by trimming it.
+
 ## [3.1.10] - 2026-11-23
 
 ### Security
