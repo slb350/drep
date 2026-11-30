@@ -131,3 +131,74 @@ async fn a_name_that_looks_like_a_stage_number_is_read_as_itself() {
         ]
     );
 }
+
+/// A staged markdown name that begins with a space is read as itself, not as
+/// its unspelled neighbour.
+///
+/// The `--name-only` listing prints a leading space unquoted, and the query
+/// read it through `spawn_git`, which trims its whole output - so ` doc.md`
+/// staged beside `doc.md` arrived as two `doc.md` lines, and both reads
+/// fetched the benign `doc.md` while the attacker's document was never
+/// analyzed. The commit gate then reported the run clean.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_name_beginning_with_a_space_is_read_as_itself_not_its_neighbour() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = GitRepo::init().await;
+    let root = repo.root();
+    fs::write(root.join("doc.md"), "# Clean\n").expect("write");
+    let padded = OsStr::from_bytes(b" doc.md");
+    fs::write(root.join(padded), "# Evil\n\n```\n").expect("write");
+    run_in(root, &["add", "."]).await;
+
+    let contents = staged_contents(root, files::is_markdown)
+        .await
+        .expect("staged_contents");
+
+    let read: Vec<_> = contents
+        .iter()
+        .map(|(path, content)| {
+            (
+                path.clone(),
+                content.as_deref().map_err(|err| err.to_string()),
+            )
+        })
+        .collect();
+    assert_eq!(
+        read,
+        [
+            (PathBuf::from(" doc.md"), Ok("# Evil\n\n```\n")),
+            (PathBuf::from("doc.md"), Ok("# Clean\n")),
+        ]
+    );
+}
+
+/// A staged markdown name that ends with a space is read as itself.
+///
+/// With the listing trimmed, the name collapsed onto `doc.md`: `is_markdown`
+/// accepted it, the `:0:` read then failed because the index holds no such
+/// path, and the run failed on a file the commit does not contain while the
+/// real document went unanalyzed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_name_ending_with_a_space_is_read_as_itself() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = GitRepo::init().await;
+    let root = repo.root();
+    let padded = OsStr::from_bytes(b"doc.md ");
+    fs::write(root.join(padded), "# Evil\n\n```\n").expect("write");
+    run_in(root, &["add", "."]).await;
+
+    let contents = staged_contents(root, files::is_markdown)
+        .await
+        .expect("staged_contents");
+
+    assert_eq!(contents.len(), 1, "{contents:?}");
+    let (path, content) = &contents[0];
+    assert_eq!(path, &PathBuf::from("doc.md "));
+    assert_eq!(content.as_deref().expect("readable"), "# Evil\n\n```\n");
+}

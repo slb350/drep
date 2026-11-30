@@ -828,6 +828,25 @@ comes back.
   whole-name lookup exists to refuse. Extension lookup runs before both
   name rules, so `Dockerfile.ts` stays TypeScript; a stem must be followed
   by a dot and a non-empty variant.
+- **Name classification ignores padding, because a name under review is
+  chosen by the commit under review.** `languages::without_name_padding` is
+  the one definition of the bytes that carry no file-type information (ASCII
+  whitespace and control characters around a name), and every classifier
+  consults it: language detection's extension and whole-name rules,
+  `files::is_markdown`, and `runner::markers`' `*.ext` globs. Git hands a
+  name back exactly as spelled - a trailing space *unquoted*, because git's
+  quoting table never quotes the space, every other padding byte quoted and
+  reversed by `diff::quoting::decode` - so a staged `evil.py` whose name ends
+  in a space reached `Path::extension` as `"py "`, matched nothing, and the
+  gate exited clean on a file it never reviewed. The stem-variant rule alone
+  keeps the name as spelled, because its variant is a free-form suffix and
+  trimming it would change which names it claims rather than only add
+  tolerance. Diff output is parsed from git's verbatim stdout
+  (`spawn_git_verbatim`), never through the trimming `spawn_git`:
+  `--name-only` prints a name's own leading or trailing space unquoted, and
+  trimming the listing read a padded `doc.md` (name beginning with a space) as
+  the unpadded `doc.md` staged beside it - one file read twice while the other,
+  the one the commit actually holds, was never analyzed.
 - **cppcheck runs with `--error-exitcode=2`, tflint with `--recursive`.**
   cppcheck otherwise exits 0 *with* findings, leaving the exit-status guard
   inoperative for it: a release that moved its SARIF stream would read as a

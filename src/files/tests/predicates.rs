@@ -176,3 +176,17 @@ fn is_markdown_is_markdown_only() {
     assert!(!is_markdown(Path::new("foo.py")));
     assert!(!is_markdown(Path::new("notes.txt")));
 }
+
+#[test]
+fn name_padding_does_not_hide_a_markdown_file() {
+    // A markdown file whose name carries padding bytes is still the file the
+    // commit records, and `--staged` hands its name to this predicate exactly
+    // as git printed it: a trailing space unquoted, other padding quoted and
+    // decoded. Rust's `Path::extension` keeps the padding inside the
+    // extension ("md "), which matched no file class and dropped the document
+    // from `lint-docs --staged` unanalyzed.
+    assert!(is_markdown(Path::new("doc.md ")));
+    assert!(is_markdown(Path::new("doc.md\t")));
+    assert!(is_markdown(Path::new(" doc.md")));
+    assert!(is_markdown(Path::new("doc.md\r\n")));
+}

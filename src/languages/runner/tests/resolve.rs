@@ -239,6 +239,36 @@ fn a_glob_config_marker_matches_files_not_directories() {
     );
 }
 
+/// A project file whose name carries padding is still the marker.
+///
+/// The name is chosen by the commit under review and arrives exactly as
+/// spelled, so `Widget.csproj ` is the project file with a trailing space:
+/// an exact comparison left the tool unconfigured, the deterministic layer
+/// skipped, and a source file in the same commit passed without the project's
+/// own checker ever running. The comparison is the same padding-tolerant one
+/// every other name classification uses.
+#[test]
+fn a_glob_config_marker_matches_a_name_with_padding() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let spec = ToolSpec {
+        name: "globbed",
+        config_files: &["*.csproj"],
+        ..ToolSpec::default()
+    };
+
+    std::fs::write(root.join("Widget.csproj "), "").unwrap();
+    assert!(
+        is_configured(&spec, root),
+        "a project file with padding is still the project file"
+    );
+
+    assert!(
+        marker_names_path(root, "*.csproj", &root.join("Other.csproj\t")),
+        "an uncommitted project file with padding is still the marker it names"
+    );
+}
+
 /// A file above the directory drep runs in is outside it, however its path spells the climb: from `sub/`, the top level's `../top.js` takes no configuration from `sub/`.
 #[test]
 fn a_file_above_the_root_takes_no_configuration_from_it() {

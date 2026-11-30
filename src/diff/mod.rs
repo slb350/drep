@@ -31,7 +31,7 @@ mod prefix;
 mod quoting;
 mod uncommitted;
 
-use git::{GitEnv, committing_index, spawn_git, spawn_git_bytes};
+use git::{GitEnv, committing_index, spawn_git_bytes, spawn_git_verbatim};
 pub(crate) use git::{git_query, run_git, same_directory};
 use hunks::{Hunk, parse_unified_diff_where};
 use prefix::{from_prefix, hunks_from, paths_from, working_prefix};
@@ -207,8 +207,13 @@ const DIFF: &[&str] = &[
 
 /// Run `git diff` with its output format pinned by [`DIFF`], selecting with
 /// `selection`.
+///
+/// Verbatim rather than trimmed, because both output modes are parsed line by
+/// line into names or hunks: the last name of a listing may end in a space
+/// git prints unquoted, and `spawn_git`'s trim would remove it and hand every
+/// consumer a path the commit does not hold.
 async fn git_diff(root: &Path, selection: &[&str], env: GitEnv<'_>) -> Result<String, GitError> {
-    spawn_git(root, &[DIFF, selection].concat(), env).await
+    spawn_git_verbatim(root, &[DIFF, selection].concat(), env).await
 }
 
 /// Files staged for commit, relative to `root`, that drep analyzes.

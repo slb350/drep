@@ -4,6 +4,7 @@ use std::ffi::OsString;
 use std::path::Path;
 
 use crate::languages::spec::ToolSpec;
+use crate::languages::without_name_padding;
 
 /// Whether the project has opted into this tool.
 ///
@@ -46,9 +47,15 @@ pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> 
             // not a project, and counting it would run the tool one level above
             // the project it was meant to find. Stat only after the extension
             // matches so symlinks follow normally without stating every entry.
+            // The extension is classified with its name padding removed, for
+            // the reason `without_name_padding` states: a project file named
+            // `Widget.csproj ` is still the project the commit records, and an
+            // exact comparison would leave the tool unconfigured and the
+            // deterministic layer silently skipped.
             Path::new(found)
                 .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| without_name_padding(ext).eq_ignore_ascii_case(extension))
                 && root.join(found).is_file()
         }) {
             return Some(found.to_string_lossy().into_owned());
@@ -64,7 +71,8 @@ pub(crate) fn marker_names_path(workspace: &Path, name: &str, path: &Path) -> bo
             path.parent() == Some(workspace)
                 && path
                     .extension()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case(extension))
+                    .and_then(|ext| ext.to_str())
+                    .is_some_and(|ext| without_name_padding(ext).eq_ignore_ascii_case(extension))
         }
         None => path == workspace.join(name),
     }

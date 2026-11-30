@@ -133,3 +133,50 @@ async fn a_symlink_replaced_by_source_is_reviewed() {
 
     assert_eq!(added, vec!["fn payload() {}"]);
 }
+
+/// A staged source file whose name ends in a space is still reviewed.
+///
+/// The space is the one padding byte git prints *unquoted* in both the
+/// `--name-only` listing and the `+++` header, so the name reaches drep's
+/// classification intact as `evil.py ` - and `Path::extension` keeps the
+/// space inside the extension, which matched no registered language and
+/// dropped the file from `check --staged` with no hunk, no failure and a
+/// clean exit. The branch under review chooses the name, so this is a review
+/// evasion, not an exotic filename.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_staged_source_file_whose_name_ends_in_a_space_is_reviewed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = GitRepo::init().await;
+    let root = repo.root();
+    let evil = OsStr::from_bytes(b"evil.py ");
+    fs::write(root.join(evil), "def payload():\n    pass\n").expect("write");
+    run_in(root, &["add", "."]).await;
+
+    let added = added_lines(&staged(root).await, "evil.py ");
+
+    assert_eq!(added, vec!["def payload():", "    pass"]);
+}
+
+/// A staged extensionless source file whose name ends in a space is still
+/// reviewed: the whole-name claim is as defeatable by padding as the
+/// extension lookup, and git appends its disambiguating tab after the space
+/// either way.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_staged_dockerfile_whose_name_ends_in_a_space_is_reviewed() {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+
+    let repo = GitRepo::init().await;
+    let root = repo.root();
+    let padded = OsStr::from_bytes(b"Dockerfile ");
+    fs::write(root.join(padded), "FROM scratch\n").expect("write");
+    run_in(root, &["add", "."]).await;
+
+    let added = added_lines(&staged(root).await, "Dockerfile ");
+
+    assert_eq!(added, vec!["FROM scratch"]);
+}

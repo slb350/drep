@@ -248,3 +248,33 @@ fn whole_name_match_is_case_insensitive() {
         );
     }
 }
+
+/// Padding bytes around a file name must not defeat either name rule.
+///
+/// A name under review is chosen by the commit being reviewed, and git hands
+/// it back exactly as spelled: a trailing space is printed unquoted (git
+/// quotes control characters, quotes, backslashes and non-ASCII, never the
+/// space), while every other padding byte arrives quoted and
+/// `diff::quoting::decode` turns it back into the same name. `evil.py ` and
+/// `Dockerfile\u{b}` are a registered Python file and Dockerfile wearing
+/// bytes that carry no type information, so dropping them from review is the
+/// silent pass this registry exists to refuse. Both name rules are pinned:
+/// the extension lookup and the exact whole-name claim.
+#[test]
+fn name_padding_does_not_defeat_detection() {
+    for (path, expected) in [
+        ("evil.py ", "python"),
+        ("evil.py\t", "python"),
+        ("evil.py\r\n", "python"),
+        (" evil.py", "python"),
+        ("Dockerfile ", "docker"),
+        ("Dockerfile\u{b}", "docker"),
+        ("\nDockerfile", "docker"),
+    ] {
+        assert_eq!(
+            detect(Path::new(path)).map(|lang| lang.name),
+            Some(expected),
+            "{path:?} should resolve to {expected}"
+        );
+    }
+}
