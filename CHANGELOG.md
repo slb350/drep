@@ -36,6 +36,87 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   begin or end with whitespace of its own, and only a single-value answer is
   served by trimming it.
 
+### Changed
+
+- The Rust 1.88-compatible lockfile refresh, with no advisory behind any of it: `cargo audit` and
+  `osv-scanner` reported no vulnerability, warning or OSV finding against `main` before the update
+  and nothing after it, and nothing is ignored or allowlisted - there is still no `audit.toml` and
+  no ignore entry. Every gate the refresh runs - `cargo fmt --all --check`,
+  `cargo clippy --all-targets --all-features`, `cargo test --all-targets --all-features`,
+  `cargo test --doc --all-features`,
+  `RUSTDOCFLAGS=-D warnings cargo doc --no-deps --all-features --document-private-items` and
+  `cargo +1.88 check` - passed after the update, so no package was held back because it broke one.
+  20 packages moved, the lock still resolves 255 of them, and none enters or leaves it.
+- Two dependency edges move with those versions. `blake3` 1.8.8 requires `constant_time_eq ^0.6.2`
+  where 1.8.7 required `^0.4.2`, which is the one entry to cross a major: its packaged `CHANGES`
+  records the canonical repository moving to Codeberg and a build script that detects
+  inline-assembly support from the rustc version, 0.6.1 a minimum-`rustversion` fix and 0.6.2 the
+  AArch64 ILP32 build, and the two published `src` trees differ in those plumbing details and in
+  no constant-time comparison. `rustversion` was already resolved here under `encoding_rs` and
+  `wasm-bindgen`, so the new edge adds no package. `open-agent-sdk` 0.11.11 added a direct
+  `url = "2.5.9"` requirement of its own, so `cargo tree -i url` now lists this crate,
+  `open-agent-sdk`, `reqwest`, `tower-http` and `wiremock` under dev over a single `url v2.5.9`.
+  `Cargo.toml`'s floor stays: the SDK's covers only a resolve that takes 0.11.11 or later, while
+  `open-agent-sdk = "0.11.3"` still admits 0.11.3 through 0.11.10, which declare no `url`
+  requirement, and neither `reqwest`'s `^2.4` - in 0.12.28 or in 0.13.5 - nor `tower-http`'s `^2.5`
+  excludes 2.5.8.
+- `open-agent-sdk` 0.11.10 to 0.11.12 is the move that touches the review backend, and its own
+  `CHANGELOG.md` is the source for this. 0.11.11 stops an automatic tool loop from running
+  `UserPromptSubmit` hooks on its own internal continuation - one that blocked empty prompts failed
+  the loop after its tools had run - stops that continuation clearing a pending interrupt, and stops
+  a tool schema of `{"type": "object"}` with no `properties` being sent as a tool with one required
+  parameter named `type`. 0.11.12 is allocation work in streaming, image and request-assembly paths
+  plus its own test and mutation speedups, and lists no public API change. drep is on neither fix:
+  it calls `query()` with no hooks and no tool definitions.
+- Four entries change what a build does beyond metadata. `toml` 1.2.3 and `toml_parser` 1.1.7
+  "Error, rather than stack overflow in serde, for many dotted keys" - their own
+  `crates/toml/CHANGELOG.md` and `crates/toml_parser/CHANGELOG.md` - which is the parser drep runs
+  on the local `drep.toml` and on `.drep/acknowledgements.toml`, a path a branch under review
+  writes. `ignore` 0.4.35 and `globset` 0.4.22 are one upstream range, both tagged from commit
+  `669cb4c`, and among its 76 commits the ones the file walk reaches are: keep reading ignore files
+  after an invalid UTF-8 line, treat a lone `!` gitignore line as a no-op, parse trailing spaces in
+  gitignore patterns, keep the builder root in an empty matcher, detect symlink loops above the
+  search root, bound `{...}` alternate nesting depth to prevent a stack overflow, exclude the path
+  separator from a character class, and fix `matches_all` across required extensions. `arrayvec`
+  0.7.9 fixes undefined behaviour in the `IntoIter` slice, `Clone` and `Debug` methods and a
+  stacked-borrows violation on the `retain` panic path, under `blake3`, which computes
+  acknowledgement fingerprints. `ipnet` 2.12.3 rejects IPv4 octets with a leading zero and
+  compressed IPv6 addresses with too many groups (its packaged `RELEASES.md`), through `hyper-util`
+  and `reqwest`.
+- `hyper` 1.13.0 and `h2` 0.4.21 are the stack a streamed review response travels on, and neither
+  release calls itself a security release. `hyper` fails a parked h2 request with a connection error
+  when the connection closes, stops `SendRequest` reporting ready while a request is still pending,
+  treats a final body chunk shorter than `Content-Length` as an error, drops `Content-Length` when a
+  response also carries `Transfer-Encoding`, strips every header named in a `Connection` header and
+  drains in-flight requests before dispatcher shutdown. `h2` preserves a received `END_STREAM`
+  across a connection error or EOF, requeues flow-control credit released when the receive window
+  shrinks, keeps GOAWAY errors, never indexes sensitive exact dynamic-table HPACK matches, and
+  retunes its concurrent-reset-stream defaults. `clap` and `clap_builder` 4.6.10 reduce
+  per-argument parse overhead. `anyhow` 1.0.105 makes reallocated boxed errors downcastable and
+  raises its minimum tested compiler to 1.88, this crate's floor.
+- The rest are narrow or off the compiled path. `cc` 1.12.0 passes `CPPFLAGS` to C and C++ compiles,
+  guards a null `BSTR` and a COM enumerator infinite loop in `find-msvc-tools` 0.1.16 and regenerates
+  target info; `cc` is a build-dependency of `blake3` for its C intrinsics and of `openssl-sys` on
+  the vendored-OpenSSL arm64 Linux cross build. `crc32fast` 1.5.6 caches the detected x86 kernel and
+  builds the aarch64 PMULL kernel only with `neon`, on the `flate2` path AGENTS.md keeps enabled for
+  models.dev's compressed responses. `async-compression` 0.4.53 and 0.4.54
+  and `compression-codecs` 0.4.49 add a `zrip` zstd backend and reject brotli large-window streams by
+  default, and drep compiles neither codec - `cargo tree --target x86_64-unknown-linux-gnu -i brotli`
+  matches no package, because only reqwest's `gzip` feature is on. `zlib-rs` 0.6.9 is likewise
+  recorded as a `flate2` dependency that no target instances: `cargo tree --target all -i zlib-rs`
+  prints nothing.
+- Three packages are held back, none forced and none behind an advisory. `reqwest` stays at 0.12.28,
+  behind 0.13.5: 0.13 is semver-major and so outside `Cargo.toml`'s `0.12`, and `open-agent-sdk`
+  0.11.12's index entry still requires `reqwest ^0.12.28`, whose copy drep shares rather than
+  building a second HTTP and TLS stack into every binary; the index gives 0.13.5 `rust_version`
+  1.85.0, so this hold is not the MSRV. `ordered-float` stays at 5.4.0, behind 5.5.1, whose index
+  entry declares `rust_version` 1.90 against this crate's 1.88 floor; it reaches the graph through
+  `saphyr` alone, so no release binary carries it. `saphyr` stays at 0.2.2, behind 0.4.1, whose index
+  entry declares `rust_version` 1.85.0: the hold is the declared `0.2.2` requirement rather than the
+  floor, because within `0.x` every minor version is an API break and 0.4 is two of them ahead, so
+  taking it migrates the release-contract test rather than refreshing the lock. `Cargo.toml`'s
+  `[dev-dependencies]` comment and the comment above the `url` floor are updated to match this run.
+
 ## [3.1.10] - 2026-11-23
 
 ### Security
