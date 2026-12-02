@@ -269,6 +269,27 @@ fn a_glob_config_marker_matches_a_name_with_padding() {
     );
 }
 
+#[test]
+fn a_glob_marker_names_only_matching_extensions_in_its_workspace() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let other = root.join("other");
+
+    assert!(marker_names_path(
+        root,
+        "*.csproj",
+        &root.join("Widget.csproj")
+    ));
+    assert!(
+        !marker_names_path(root, "*.csproj", &root.join("notes.txt")),
+        "another file in the workspace is not the project marker"
+    );
+    assert!(
+        !marker_names_path(root, "*.csproj", &other.join("Widget.csproj")),
+        "a project file below another directory is not this workspace's marker"
+    );
+}
+
 /// A file above the directory drep runs in is outside it, however its path spells the climb: from `sub/`, the top level's `../top.js` takes no configuration from `sub/`.
 #[test]
 fn a_file_above_the_root_takes_no_configuration_from_it() {
