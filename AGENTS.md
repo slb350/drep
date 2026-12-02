@@ -95,8 +95,11 @@ comes back.
 - **Mutation scope follows the trigger.** The local hook tests the staged diff;
   CI tests the complete diff of a trusted `main` push, or of a pull request from a branch of this repository (base to head, on the head tree), after Linux and macOS validation pass; fork pull requests never reach the mutation runner. Full sweeps run separately. `scripts/mutants-run.sh`
   owns the pass/fail rule for all three. A surviving mutant is a test that cannot tell correct from
-  incorrect behaviour - fix the test, never exclude the mutant. Mutation
-  tests for permission hardening must establish the insecure mode explicitly,
+  incorrect behaviour - fix the test, never exclude the mutant. Glob marker
+  tests must reject another extension in the same workspace and a matching
+  extension in another directory: a positive match alone let `&&` become `||`
+  in `marker_names_path` during the November 29 full sweep. Mutation tests for
+  permission hardening must establish the insecure mode explicitly,
   not rely on the process umask: the former Strix runner used `UMask=0077`, which once
   made a deleted `restrict(..., 0o700)` call look correct in the clean CI
   environment while the same mutant was caught under a developer shell.
