@@ -280,6 +280,11 @@ fn a_glob_marker_names_only_matching_extensions_in_its_workspace() {
         "*.csproj",
         &root.join("Widget.csproj")
     ));
+    assert!(marker_names_path(
+        root,
+        "*.csproj",
+        &root.join("Widget.CSPROJ")
+    ));
     assert!(
         !marker_names_path(root, "*.csproj", &root.join("notes.txt")),
         "another file in the workspace is not the project marker"
