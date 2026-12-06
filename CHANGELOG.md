@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Rust 1.88-compatible lockfile refresh, with no advisory behind any of it: `cargo audit`
+  and `osv-scanner` reported no vulnerability or OSV finding before the update and nothing
+  after it, and nothing is ignored or allowlisted - there is still no `audit.toml` and no ignore
+  entry. The audit's one warning before the update was the yanked `pin-project-lite` 0.2.18,
+  which the update replaces with 0.2.19; that release's own changelog cites a `PinnedDrop`
+  parse bug as the reason 0.2.18 was yanked. The substantive moves are `blake3` 1.8.9, which
+  fixes out-of-bounds reads in its AVX2 and AVX-512 assembly (a direct dependency, compiled
+  into every release binary), `serde_json` 1.0.156, which fixes invalid UTF-8 in one
+  deserialization error message, and `http` 1.6.0, which trims header-map size and speeds up
+  URI parsing; `cc` 1.13.0 inherits `RUSTFLAGS` only when compiling for Cargo's target, which
+  concerns the arm64 Linux cross build, and `rustls` 0.23.48 moves in the lockfile only,
+  because nothing in the resolved graph compiles it. Every gate the refresh runs -
+  `cargo fmt --all --check`, `cargo clippy --all-targets --all-features`,
+  `cargo test --all-targets --all-features`, `cargo test --doc --all-features`,
+  `RUSTDOCFLAGS=-D warnings cargo doc --no-deps --all-features --document-private-items` and
+  `cargo +1.88 check` - passed after the update, so no package was held back because it broke
+  one.
+
 ## [3.1.11] - 2026-12-02
 
 ### Security
