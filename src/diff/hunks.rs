@@ -245,6 +245,43 @@ pub(crate) fn parse_unified_diff_where(diff_text: &str, wanted: fn(&Path) -> boo
     hunks
 }
 
+/// A file git reported as renamed or copied from another path.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Move {
+    pub from: PathBuf,
+    pub to: PathBuf,
+}
+
+/// Every rename and copy `diff_text` reports, as its extended headers name them.
+///
+/// A pure move prints these headers and no hunk, and an edited one prints
+/// hunks against the *source's* content, so a caller deciding whether that
+/// content was ever reviewed needs the pair. The header lines are unprefixed,
+/// which no hunk body line is, so content cannot spell one. Their paths carry
+/// no `a/` or `b/` prefix and are quoted as every other path git prints.
+pub(crate) fn moves(diff_text: &str) -> Vec<Move> {
+    let mut moves = Vec::new();
+    let mut from = None;
+    for line in diff_text.lines() {
+        if let Some(source) = line
+            .strip_prefix("rename from ")
+            .or_else(|| line.strip_prefix("copy from "))
+        {
+            from = Some(decode(source));
+        } else if let Some(target) = line
+            .strip_prefix("rename to ")
+            .or_else(|| line.strip_prefix("copy to "))
+            && let Some(from) = from.take()
+        {
+            moves.push(Move {
+                from,
+                to: decode(target),
+            });
+        }
+    }
+    moves
+}
+
 /// A hunk whose body is still being read, with the lines each side of its
 /// `@@` header has left to account for.
 struct Body {

@@ -18,12 +18,13 @@
 //!   a cache key, and a cache-key component must never take the analysis down.
 
 use std::ffi::{OsStr, OsString};
+use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use futures::StreamExt;
 
-use crate::files;
+use crate::{files, languages};
 
 mod git;
 pub mod hunks;
@@ -33,7 +34,7 @@ mod uncommitted;
 
 use git::{GitEnv, committing_index, spawn_git_bytes, spawn_git_verbatim};
 pub(crate) use git::{git_query, run_git, same_directory};
-use hunks::{Hunk, parse_unified_diff_where};
+use hunks::{Hunk, moves, parse_unified_diff_where};
 use prefix::{from_prefix, hunks_from, paths_from, working_prefix};
 pub use uncommitted::{Uncommitted, diverging_from, uncommitted_paths};
 use uncommitted::{diverging_from_with, uncommitted_paths_with};
@@ -189,6 +190,10 @@ fn filter_paths(output: &str, wanted: fn(&Path) -> bool) -> Vec<PathBuf> {
 /// are left out. `T` is kept because a type change is how a symlink becomes a
 /// regular file, and leaving it out passed that file's whole content
 /// unreviewed.
+///
+/// Rename detection is deliberately not pinned here: a hunk query decides it
+/// per diff in [`reviewed_hunks`], because a moved file prints no hunk for
+/// the lines it carried over.
 const DIFF: &[&str] = &[
     "-c",
     "core.quotePath=true",
@@ -226,8 +231,10 @@ pub async fn staged_files(
     root: &Path,
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<PathBuf>, GitError> {
-    let (names, prefix) = staged_diff(root, NAMES).await?;
-    Ok(paths_from(filter_paths(&names, wanted), &prefix))
+    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
+    let view = view?;
+    let names = view.staged_diff(root, head, NAMES, Moves::Detected).await?;
+    Ok(paths_from(filter_paths(&names, wanted), &view.prefix))
 }
 
 /// How many staged files have their content read at once: one `git cat-file`
@@ -246,7 +253,10 @@ pub async fn staged_contents(
 ) -> Result<Vec<(PathBuf, std::io::Result<String>)>, GitError> {
     let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
     let view = view?;
-    let paths = filter_paths(&view.staged_diff(root, head, NAMES).await?, wanted);
+    let paths = filter_paths(
+        &view.staged_diff(root, head, NAMES, Moves::Detected).await?,
+        wanted,
+    );
     let view = &view;
     Ok(futures::stream::iter(paths)
         .map(|path| async move {
@@ -256,21 +266,6 @@ pub async fn staged_contents(
         .buffered(CONTENT_READ_CONCURRENCY)
         .collect()
         .await)
-}
-
-/// `git diff --cached` in whichever output mode the caller wants, and the
-/// working directory's prefix its paths are to be read from.
-///
-/// The selection rules — the empty-tree fallback here, `--diff-filter=ACMRT`
-/// in [`DIFF`] — live once rather than in each of `staged_files` and
-/// `staged_hunks`. They were stated twice, and a change applied to one and not
-/// the other would make the file list and the hunk set disagree about what is
-/// in scope: drep would analyze a file the gate never listed, which is exactly
-/// the class of failure this module exists to prevent.
-async fn staged_diff(root: &Path, mode: &str) -> Result<(String, PathBuf), GitError> {
-    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
-    let view = view?;
-    Ok((view.staged_diff(root, head, mode).await?, view.prefix))
 }
 
 /// What the working-tree and index queries share: the index the commit is being
@@ -299,13 +294,38 @@ impl WorkingView {
             .map_or(GitEnv::Scrubbed, GitEnv::Index)
     }
 
-    async fn staged_diff(&self, root: &Path, head: bool, mode: &str) -> Result<String, GitError> {
-        let selection: &[&str] = if head {
-            &["--cached", mode]
-        } else {
-            &["--cached", mode, EMPTY_TREE]
-        };
-        git_diff(root, selection, self.env()).await
+    /// `git diff --cached` in whichever output mode the caller wants.
+    ///
+    /// The selection rules — the empty-tree fallback here, `--diff-filter=ACMRT`
+    /// in [`DIFF`] — live once rather than in each staged query. They were
+    /// stated twice, and a change applied to one and not the other would make
+    /// the file list and the hunk set disagree about what is in scope: drep
+    /// would analyze a file the gate never listed, which is exactly the class
+    /// of failure this module exists to prevent.
+    async fn staged_diff(
+        &self,
+        root: &Path,
+        head: bool,
+        mode: &str,
+        moves: Moves,
+    ) -> Result<String, GitError> {
+        let base: &[&str] = if head { &[] } else { &[EMPTY_TREE] };
+        let selection = [&["--cached", mode], moves.flags(), base].concat();
+        git_diff(root, &selection, self.env()).await
+    }
+
+    /// The staged hunks for the files `wanted` accepts, as [`reviewed_hunks`] reads them.
+    async fn staged_hunks(
+        &self,
+        root: &Path,
+        head: bool,
+        wanted: fn(&Path) -> bool,
+    ) -> Result<Vec<Hunk>, GitError> {
+        let unified = unified();
+        reviewed_hunks(wanted, |moves| {
+            self.staged_diff(root, head, &unified, moves)
+        })
+        .await
     }
 
     /// The content the commit records for `path`: its blob in the index, as UTF-8 text.
@@ -339,15 +359,11 @@ pub(crate) async fn staged_work(
 ) -> Result<(Vec<Hunk>, Uncommitted), GitError> {
     let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
     let view = view?;
-    let unified = unified();
-    let (diff, uncommitted) = tokio::join!(
-        view.staged_diff(root, head, &unified),
+    let (hunks, uncommitted) = tokio::join!(
+        view.staged_hunks(root, head, wanted),
         uncommitted_paths_with(root, &view)
     );
-    Ok((
-        hunks_from(hunks_for(&diff?, wanted), &view.prefix),
-        uncommitted?,
-    ))
+    Ok((hunks_from(hunks?, &view.prefix), uncommitted?))
 }
 
 /// Branch-range hunks and differences from the range tip, resolved from one
@@ -358,17 +374,16 @@ pub(crate) async fn branch_work(
     tip: Option<&str>,
     wanted: fn(&Path) -> bool,
 ) -> Result<(Vec<Hunk>, Uncommitted), GitError> {
-    let unified = unified();
     let commit = tip.unwrap_or("HEAD");
-    let (diff, view_and_diverging) =
-        tokio::join!(since_diff(root, git_ref, tip, &unified), async {
+    let (hunks, view_and_diverging) =
+        tokio::join!(since_hunks(root, git_ref, tip, wanted), async {
             let view = WorkingView::of(root).await?;
             let diverging = diverging_from_with(root, &view, commit).await?;
             Ok::<_, GitError>((view.prefix, diverging))
         });
-    let diff = diff?;
+    let hunks = hunks?;
     let (prefix, diverging) = view_and_diverging?;
-    Ok((hunks_from(hunks_for(&diff, wanted), &prefix), diverging))
+    Ok((hunks_from(hunks, &prefix), diverging))
 }
 
 /// `git diff <ref>...<HEAD|empty-tree>` in whichever output mode is wanted.
@@ -388,6 +403,7 @@ async fn since_diff(
     git_ref: &str,
     tip: Option<&str>,
     mode: &str,
+    moves: Moves,
 ) -> Result<String, GitError> {
     for candidate in [Some(git_ref), tip].into_iter().flatten() {
         refuse_flag_like(candidate)?;
@@ -408,7 +424,8 @@ async fn since_diff(
     // to diff *from*, so there is nothing to salvage - say so plainly.
     let ref_b = tip.unwrap_or("HEAD");
     let spec = format!("{git_ref}...{ref_b}");
-    match git_diff(root, &[mode, &spec], GitEnv::Scrubbed).await {
+    let selection = [&[mode][..], moves.flags(), &[&spec]].concat();
+    match git_diff(root, &selection, GitEnv::Scrubbed).await {
         Ok(diff) => Ok(diff),
         Err(GitError::NonZero { .. }) if tip.is_none() && !has_head(root).await => {
             Err(GitError::NonZero {
@@ -453,8 +470,10 @@ const NAMES: &str = "--name-only";
 /// git exit non-zero, and that surfaces here as `Err(GitError::NonZero)`
 /// rather than an empty Vec — see the module docs.
 pub async fn changed_since(root: &Path, git_ref: &str) -> Result<Vec<PathBuf>, GitError> {
-    let (names, prefix) =
-        tokio::join!(since_diff(root, git_ref, None, NAMES), working_prefix(root));
+    let (names, prefix) = tokio::join!(
+        since_diff(root, git_ref, None, NAMES, Moves::Detected),
+        working_prefix(root)
+    );
     Ok(paths_from(
         filter_paths(&names?, files::is_scan_target),
         &prefix?,
@@ -476,8 +495,10 @@ pub const CONTEXT_LINES: u32 = 20;
 /// names. `CONTEXT_LINES` of context is requested so the model reading each
 /// hunk has the surrounding function body to compare against.
 pub async fn staged_hunks(root: &Path, wanted: fn(&Path) -> bool) -> Result<Vec<Hunk>, GitError> {
-    let (diff, prefix) = staged_diff(root, &unified()).await?;
-    Ok(hunks_from(hunks_for(&diff, wanted), &prefix))
+    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
+    let view = view?;
+    let hunks = view.staged_hunks(root, head, wanted).await?;
+    Ok(hunks_from(hunks, &view.prefix))
 }
 
 /// The `--unified=N` flag, built from [`CONTEXT_LINES`].
@@ -485,16 +506,82 @@ fn unified() -> String {
     format!("--unified={CONTEXT_LINES}")
 }
 
-/// Parse a diff and keep only the hunks for the files the caller analyzes.
+/// How a hunk query has git report a file that moved.
+#[derive(Clone, Copy)]
+enum Moves {
+    /// As git's configuration says: by default a rename, with a hunk only
+    /// where the content changed.
+    Detected,
+    /// As a new file holding its whole content (`--no-renames`, which turns
+    /// copy detection off with it).
+    AsContent,
+}
+
+impl Moves {
+    fn flags(self) -> &'static [&'static str] {
+        match self {
+            Moves::Detected => &[],
+            Moves::AsContent => &["--no-renames"],
+        }
+    }
+}
+
+/// Whether moving `from` to `to` leaves `to`'s unchanged lines reviewed.
+///
+/// They were, when `from` was in the caller's file class and owned by the
+/// same language: the content passed review as what it still is. A file that
+/// enters the class by a move (`payload.txt` to `payload.py`), or changes
+/// language by one (`tool.py` to `tool.sh`), has never been reviewed as what
+/// it now is.
+fn reviewed_as_moved(from: &Path, to: &Path, wanted: fn(&Path) -> bool) -> bool {
+    wanted(from) && languages::same_language(from, to)
+}
+
+/// Hunks for the files `wanted` accepts from the diff `diff` runs.
+///
+/// The diff runs with rename detection first, so a file moved within its
+/// language keeps showing only what changed. When a move brings content into
+/// review that was never reviewed as what it now is, the diff runs again with
+/// moves reported as content: a pure rename prints no hunk at all, and an
+/// edited one prints hunks only around its edits, so either way the moved
+/// file's unreviewed lines would pass the gate unseen.
 ///
 /// The file-class policy is applied here rather than inside the parser: which
 /// files a command reviews is a product decision, and `hunks.rs` answers only
-/// "what does this diff say". Same layer, and now same signature, as
+/// "what does this diff say". Same layer, and same signature, as
 /// `filter_paths` over `--name-only` output: both queries take the class from
 /// their caller, so a command cannot get one of them right and the other
 /// wrong.
-fn hunks_for(diff_text: &str, wanted: fn(&Path) -> bool) -> Vec<Hunk> {
-    parse_unified_diff_where(diff_text, wanted)
+async fn reviewed_hunks<F, Fut>(wanted: fn(&Path) -> bool, diff: F) -> Result<Vec<Hunk>, GitError>
+where
+    F: Fn(Moves) -> Fut,
+    Fut: Future<Output = Result<String, GitError>>,
+{
+    let detected = diff(Moves::Detected).await?;
+    let unreviewed = moves(&detected)
+        .iter()
+        .any(|moved| wanted(&moved.to) && !reviewed_as_moved(&moved.from, &moved.to, wanted));
+    let text = if unreviewed {
+        diff(Moves::AsContent).await?
+    } else {
+        detected
+    };
+    Ok(parse_unified_diff_where(&text, wanted))
+}
+
+/// The hunks between `git_ref` and `tip` for the files `wanted` accepts, as
+/// [`reviewed_hunks`] reads them.
+async fn since_hunks(
+    root: &Path,
+    git_ref: &str,
+    tip: Option<&str>,
+    wanted: fn(&Path) -> bool,
+) -> Result<Vec<Hunk>, GitError> {
+    let unified = unified();
+    reviewed_hunks(wanted, |moves| {
+        since_diff(root, git_ref, tip, &unified, moves)
+    })
+    .await
 }
 
 /// Hunks for what this branch changed relative to `git_ref`.
@@ -524,12 +611,11 @@ pub async fn hunks_between(
     tip: Option<&str>,
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<Hunk>, GitError> {
-    let unified = unified();
-    let (diff, prefix) = tokio::join!(
-        since_diff(root, git_ref, tip, &unified),
+    let (hunks, prefix) = tokio::join!(
+        since_hunks(root, git_ref, tip, wanted),
         working_prefix(root)
     );
-    Ok(hunks_from(hunks_for(&diff?, wanted), &prefix?))
+    Ok(hunks_from(hunks?, &prefix?))
 }
 
 /// The current commit's SHA, with `"unknown"` on any failure.

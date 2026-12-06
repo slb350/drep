@@ -20,6 +20,14 @@ pub fn detect(path: &Path) -> Option<&'static LanguageSupport> {
     detect_index(path).map(|index| all_languages()[index])
 }
 
+/// Whether `left` and `right` are owned by the same language, or both by none.
+///
+/// The question a moved file raises: content reviewed as Python under one name
+/// has not been reviewed as the shell script it becomes under another.
+pub(crate) fn same_language(left: &Path, right: &Path) -> bool {
+    detect_index(left) == detect_index(right)
+}
+
 /// The index of the language owning `path` within [`all_languages`].
 ///
 /// The index *is* the language's identity, which is what [`group_by_language`]
