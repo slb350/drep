@@ -174,8 +174,9 @@ pub enum AuthError {
     #[error("refusing to store an empty key for {0}")]
     EmptyKey(String),
 
-    /// A key carrying a control character cannot be sent as an HTTP header, so
-    /// storing it would defer a guaranteed failure to the first request.
+    /// A key carrying a control or non-ASCII character cannot be sent as an
+    /// HTTP header, so storing it would defer a guaranteed failure to the first
+    /// request.
     #[error("the key for {0} contains a character that cannot be sent in a header")]
     UnusableKey(String),
 
@@ -318,16 +319,18 @@ pub(crate) enum CredentialDefect {
 /// control-character guard and is then stripped again by the transport, so the
 /// value sent was not the value checked and the endpoint answered 401.
 ///
-/// A control character is refused because every use of a credential is an HTTP
-/// header value, which cannot carry one. Rejecting it here turns a paste or a
-/// helper that picked up a stray escape sequence into a message the user can act
-/// on, rather than a transport failure on the first file of the first push.
+/// Anything but visible ASCII and an interior space is refused, because every
+/// use of a credential is an HTTP header value built from a string, which
+/// carries nothing else. That covers a control character and a non-ASCII one
+/// (a non-breaking space or a curly quote from a web page). Rejecting it here
+/// turns a paste or a helper that picked up a stray byte into a message the
+/// user can act on, rather than a failure on the first file of the first push.
 pub(crate) fn vet(candidate: &str) -> Result<String, CredentialDefect> {
     let candidate = candidate.trim();
     if candidate.is_empty() {
         return Err(CredentialDefect::Empty);
     }
-    if candidate.chars().any(char::is_control) {
+    if candidate.chars().any(|c| c != ' ' && !c.is_ascii_graphic()) {
         return Err(CredentialDefect::Unusable);
     }
     Ok(candidate.to_owned())

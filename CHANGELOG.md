@@ -27,6 +27,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `cargo +1.88 check` - passed after the update, so no package was held back because it broke
   one.
 
+### Fixed
+
+- An API key holding a non-ASCII character, such as a non-breaking space or a curly quote
+  picked up from a web page, is refused where it enters: `drep auth login` and an
+  `api_key_command` report it as unusable, and a key from `${VAR}`, a literal `api_key` or
+  the store makes the provider's configuration fatal at startup. `http` 1.6.0 rejects such a
+  key in the header the SDK builds from it, and the SDK reports that as a request error
+  without a status, which drep read as a transport failure: the gate failed over to the
+  next provider instead of stopping, as it does when the endpoint answers a bad key with a 401.
+  The message names the `api_key` field and never quotes the key.
+
 ## [3.1.11] - 2026-12-02
 
 ### Security

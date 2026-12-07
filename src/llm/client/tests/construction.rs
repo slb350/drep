@@ -179,3 +179,51 @@ fn an_unset_temperature_stays_unset_on_the_client() {
     let client = LlmClient::new(&cfg).expect("builds");
     assert_eq!(client.temperature(), None);
 }
+
+/// A key the SDK cannot encode as a header is refused at construction.
+///
+/// The SDK builds the protocol key header with `HeaderValue::from_str`, which
+/// accepts only visible ASCII, space and tab. It reports any other key as a
+/// configuration error on each request, and drep reads a status-less request
+/// error as `Transport`. That fails over and demotes the provider. A key
+/// mangled by a paste (a non-breaking space, a curly quote) would then be
+/// routed around instead of stopping the chain the way the endpoint's 401
+/// does. `NotConfigured` here makes it fatal at chain construction, and the
+/// message names the field without quoting the credential.
+#[test]
+fn a_key_that_cannot_be_a_header_value_is_not_configured() {
+    for key in [
+        "sk-abc\u{a0}def",
+        "sk-\u{201c}abc\u{201d}",
+        "sk-abc\u{1b}def",
+    ] {
+        let cfg = LlmConfig {
+            enabled: true,
+            endpoint: Some("http://host/v1".into()),
+            model: Some("m".into()),
+            api_key: Some(key.into()),
+            ..LlmConfig::default()
+        };
+        let err = LlmClient::new(&cfg).expect_err("an unencodable key cannot be sent");
+        let LlmError::NotConfigured(message) = &err else {
+            panic!("expected NotConfigured for {key:?}, got {err:?}");
+        };
+        assert!(message.contains("api_key"), "names the field: {message}");
+        assert!(!message.contains("sk-"), "never quotes the key: {message}");
+    }
+}
+
+/// The header rule refuses only what the SDK refuses. A key with an interior
+/// space is an encodable header value (`Bearer` schemes carry one) and must
+/// still build.
+#[test]
+fn a_key_with_an_interior_space_still_builds() {
+    let cfg = LlmConfig {
+        enabled: true,
+        endpoint: Some("http://host/v1".into()),
+        model: Some("m".into()),
+        api_key: Some("Token abc.def-ghi".into()),
+        ..LlmConfig::default()
+    };
+    LlmClient::new(&cfg).expect("visible ASCII and an interior space are a valid header");
+}
