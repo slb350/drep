@@ -510,11 +510,15 @@ comes back.
   exclusively created 0600 sibling and atomically persisted: a predictable
   sibling opened with truncation can follow an attacker-planted symlink and
   write the complete credential store into its target before publication. A key
-  carrying a control character is refused at the prompt rather than failing as
-  a header on the first request. Each login or logout is journaled and replayed
-  over a fresh read while holding both the process mutex and the persistent
-  sibling file lock; serializing stale snapshots directly loses unrelated
-  concurrent updates and can resurrect a key another process removed.
+  carrying a control or non-ASCII character is refused at the prompt rather than
+  failing as a header on the first request, and `LlmClient::new` refuses such a
+  key from any other source as `NotConfigured`, using the SDK's own
+  `HeaderValue::from_str`: the SDK reports it as a status-less request error,
+  which fails over and routes around a mistyped key where a 401 would stop.
+  Each login or logout is journaled and replayed over a fresh read while
+  holding both the process mutex and the persistent sibling file lock;
+  serializing stale snapshots directly loses unrelated concurrent updates and
+  can resurrect a key another process removed.
 - **`api_key_command` has one bounded, secret-safe execution contract.** It is
   an argv, never a shell line; it runs once per enabled HTTP entry before the
   chain exists; and a failure is fatal rather than falling through and hiding a

@@ -289,6 +289,23 @@ async fn an_interior_newline_makes_the_credential_unusable() {
 }
 
 #[tokio::test]
+async fn a_non_ascii_character_makes_the_credential_unusable() {
+    // Valid UTF-8 is not enough: a header value built from a string carries
+    // visible ASCII, space and tab only. The same rule as a pasted key.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let stub = stub_printing(dir.path(), "smart-quoted", "sk-\u{201c}abc\u{201d}");
+
+    let err = command::run(&[stub.to_string_lossy().into_owned()], generous())
+        .await
+        .expect_err("a header value cannot carry a curly quote");
+
+    assert!(
+        matches!(err, KeyCommandError::Unusable { .. }),
+        "got {err:?}"
+    );
+}
+
+#[tokio::test]
 async fn stdout_is_taken_whole_rather_than_scanned_for_a_token_shaped_line() {
     // No line or pattern scan: a helper whose output happens to contain a
     // colon, a space or a `token=` prefix is passing all of that deliberately,
@@ -372,10 +389,9 @@ async fn a_helper_killed_by_a_signal_says_so_rather_than_inventing_a_status() {
 
 /// Output that is not text is refused rather than repaired.
 ///
-/// `from_utf8_lossy` would substitute U+FFFD, which is not a control character
-/// and so passes the header guard below it - the credential then differs from
-/// what the helper printed and fails at the transport, which is the confusing
-/// place this whole error vocabulary exists to avoid.
+/// `from_utf8_lossy` would substitute U+FFFD, and the refusal would then name a
+/// character the helper never printed. Undecodable output is its own error, so
+/// the message says what actually went wrong.
 #[tokio::test]
 async fn output_that_is_not_utf8_is_refused_rather_than_replaced_with_placeholders() {
     let dir = tempfile::tempdir().expect("tempdir");
