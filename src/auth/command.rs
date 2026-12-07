@@ -99,7 +99,7 @@ pub enum KeyCommandError {
     Empty { program: String },
 
     /// The resolved value becomes an HTTP header, which cannot carry a control
-    /// character - so a helper that printed two lines, or a diagnostic banner
+    /// or non-ASCII character - so a helper that printed two lines, or a diagnostic banner
     /// followed by the token, is a guaranteed transport failure. Caught here
     /// rather than on the first file of the first push, exactly as
     /// `AuthStore::set` catches it at the prompt.
@@ -277,7 +277,7 @@ pub(crate) async fn run(argv: &[String], timeout: Duration) -> Result<String, Ke
 
     // What a credential may be is `auth::vet`'s rule, shared with a key pasted at
     // the prompt: the trim of both ends, the empty refusal and the
-    // control-character refusal are one definition, because a safety property
+    // header-character refusal are one definition, because a safety property
     // written twice is written once and forgotten once, and this is the path whose
     // value nobody ever sees. Only the wording is here.
     //

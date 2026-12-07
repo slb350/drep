@@ -416,6 +416,23 @@ fn a_key_carrying_a_control_character_is_refused() {
 }
 
 #[test]
+fn a_key_carrying_a_non_ascii_character_is_refused() {
+    // A header value built from a string carries visible ASCII, space and tab
+    // only, so a non-breaking space or a curly quote picked up from a web page
+    // is as unsendable as an escape sequence. Refused here, it reads as a bad
+    // paste rather than as a provider failure on the first push.
+    let mut store = AuthStore::new();
+
+    for key in ["sk-abc\u{a0}def", "sk-\u{201c}abc\u{201d}"] {
+        let err = store
+            .set("https://e/v1", key)
+            .expect_err("a non-ASCII character is not a usable key");
+        assert!(matches!(err, AuthError::UnusableKey(_)), "got {err:?}");
+    }
+    assert!(store.is_empty(), "and nothing was stored");
+}
+
+#[test]
 fn an_interior_newline_is_refused_but_a_trailing_one_is_trimmed() {
     // The difference matters: a pasted key routinely arrives with a trailing
     // newline, which is not a defect. One in the middle is.

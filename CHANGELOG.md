@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Rust 1.88-compatible lockfile refresh, with no advisory behind any of it: `cargo audit`
+  and `osv-scanner` reported no vulnerability or OSV finding before the update and nothing
+  after it, and nothing is ignored or allowlisted - there is still no `audit.toml` and no ignore
+  entry. The audit's one warning before the update was the yanked `pin-project-lite` 0.2.18,
+  which the update replaces with 0.2.19; that release's own changelog cites a `PinnedDrop`
+  parse bug as the reason 0.2.18 was yanked. The substantive moves are `blake3` 1.8.9, which
+  fixes out-of-bounds reads in its AVX2 and AVX-512 assembly (a direct dependency, compiled
+  into every release binary), `serde_json` 1.0.156, which fixes invalid UTF-8 in one
+  deserialization error message, and `http` 1.6.0, which trims header-map size and speeds up
+  URI parsing; `cc` 1.13.0 inherits `RUSTFLAGS` only when compiling for Cargo's target, which
+  concerns the arm64 Linux cross build, and `rustls` 0.23.48 moves in the lockfile only,
+  because nothing in the resolved graph compiles it. Every gate the refresh runs -
+  `cargo fmt --all --check`, `cargo clippy --all-targets --all-features`,
+  `cargo test --all-targets --all-features`, `cargo test --doc --all-features`,
+  `RUSTDOCFLAGS=-D warnings cargo doc --no-deps --all-features --document-private-items` and
+  `cargo +1.88 check` - passed after the update, so no package was held back because it broke
+  one.
+
+### Fixed
+
+- An API key holding a non-ASCII character, such as a non-breaking space or a curly quote
+  picked up from a web page, is refused where it enters: `drep auth login` and an
+  `api_key_command` report it as unusable, and a key from `${VAR}`, a literal `api_key` or
+  the store makes the provider's configuration fatal at startup. `http` 1.6.0 rejects such a
+  key in the header the SDK builds from it, and the SDK reports that as a request error
+  without a status, which drep read as a transport failure: the gate failed over to the
+  next provider instead of stopping, as it does when the endpoint answers a bad key with a 401.
+  The message names the `api_key` field and never quotes the key.
+
 ## [3.1.11] - 2026-12-02
 
 ### Security

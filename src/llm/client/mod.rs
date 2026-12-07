@@ -206,6 +206,19 @@ impl LlmClient {
         // header rather than receiving a fabricated `Bearer not-needed` or
         // `x-api-key: not-needed` beside its real credential.
         let api_key = cfg.api_key.clone().unwrap_or_default();
+        // The SDK encodes the key with `HeaderValue::from_str` on every request
+        // and reports a refusal as a status-less error, which drep classifies
+        // as `Transport`: the chain would fail over and route around a key the
+        // user mistyped, where the endpoint's own 401 stops it. Checked here
+        // with the same conversion, so the refusal is a configuration error
+        // naming the field. The key itself is never quoted.
+        if reqwest::header::HeaderValue::from_str(&api_key).is_err() {
+            return Err(LlmError::NotConfigured(
+                "api_key contains a character that cannot be sent in an HTTP header \
+                 (only visible ASCII and spaces are allowed)"
+                    .to_string(),
+            ));
+        }
 
         // `config::load` already rejected an unknown name, so this cannot fail for a
         // config that came through the loader. It is re-checked rather than unwrapped
