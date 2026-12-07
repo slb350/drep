@@ -38,6 +38,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   next provider instead of stopping, as it does when the endpoint answers a bad key with a 401.
   The message names the `api_key` field and never quotes the key.
 
+### Security
+
+- A file that moves into review is reviewed. git detects renames by default,
+  and a pure rename prints no hunk, so committing a `payload.txt` that no
+  check reads and then renaming it to `payload.py` left the Python file with
+  no hunk, no linter run and a clean exit from `check --staged`, `--diff` and
+  the pre-push gate; an edited rename showed only the lines around its edits,
+  and a `diff.renames=copies` copy behaved like a pure rename. A move now keeps
+  git's rename view only when its source was already reviewed as the same
+  language. Otherwise, including a rename between two languages such as
+  `tool.py` to `tool.sh`, the diff is read again with `--no-renames` and the
+  moved file is reviewed as the new file it is.
+
 ## [3.1.11] - 2026-12-02
 
 ### Security

@@ -13,6 +13,7 @@ mod git_env;
 mod hook_environment;
 mod hunk_commands;
 mod hunks;
+mod moves;
 mod output_format;
 mod prefix;
 mod quoting;

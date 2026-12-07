@@ -1207,6 +1207,20 @@ comes back.
   rather than closing the file or reattributing its later hunks.
   `src/diff/tests/output_format.rs` runs real git under each setting and name,
   and `src/diff/tests/review_evasion.rs` under each kind of content.
+- **A moved file is reviewed whole unless its content was already reviewed
+  as what it now is.** git detects renames by default (`diff.renames`), and a
+  pure rename or `diff.renames=copies` copy prints a header and no hunk, while
+  an edited one prints hunks only around its edits. A committed `payload.txt`
+  renamed to `payload.py` therefore entered review with nothing to review, and
+  `check --staged`, `--diff` and the pre-push gate exited clean on Python that
+  was never read. `diff::moved::reviewed_hunks` lists each move through
+  `hunks::moves` and keeps git's rename view only when the source was in the
+  caller's file class *and* owned by the same language
+  (`languages::same_language`, so `tool.py` to `tool.sh` is new shell);
+  otherwise it reruns the diff with `--no-renames`. Do not pin `--no-renames`
+  in `DIFF` instead: a module moved within its language would then reopen
+  every unchanged line for review. `src/diff/tests/moves.rs` pins both
+  directions.
 - **A staged blob is read as `:0:<path>`, never `:<path>`.** git reads
   `:<n>:<rest>` as `<rest>` at merge stage `n`, so `lint-docs --staged` read a
   staged `0:doc.md` as the `doc.md` beside it and passed its unclosed fence,
