@@ -1209,7 +1209,7 @@ comes back.
   an edited one prints hunks only around its edits. A committed `payload.txt`
   renamed to `payload.py` therefore entered review with nothing to review, and
   `check --staged`, `--diff` and the pre-push gate exited clean on Python that
-  was never read. `diff::reviewed_hunks` lists each move through
+  was never read. `diff::moved::reviewed_hunks` lists each move through
   `hunks::moves` and keeps git's rename view only when the source was in the
   caller's file class *and* owned by the same language
   (`languages::same_language`, so `tool.py` to `tool.sh` is new shell);
