@@ -420,7 +420,7 @@ dependencies = [
 
 [[package]]
 name = "drep-ai"
-version = "3.1.11"
+version = "3.1.12"
 dependencies = [
  "anyhow",
  "assert_cmd",
