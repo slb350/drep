@@ -38,6 +38,8 @@ fn every_argument_is_present_in_the_load_bearing_order() {
             "project_doc_max_bytes=0",
             "-c",
             "web_search=\"disabled\"",
+            "-c",
+            "agents.enabled=false",
             "--disable",
             "shell_tool",
             "--disable",
@@ -46,6 +48,8 @@ fn every_argument_is_present_in_the_load_bearing_order() {
             "apps",
             "--disable",
             "multi_agent",
+            "--disable",
+            "view_image",
             "--disable",
             "hooks",
             "--disable",
@@ -68,6 +72,38 @@ fn every_argument_is_present_in_the_load_bearing_order() {
             "--json",
             "-",
         ]
+    );
+}
+
+/// Whether `flag` is immediately followed by `value` somewhere in `args`.
+fn has_pair(args: &[OsString], flag: &str, value: &str) -> bool {
+    args.windows(2)
+        .any(|pair| pair[0] == flag && pair[1] == value)
+}
+
+#[test]
+fn tools_codex_enables_by_default_are_switched_off() {
+    // Codex CLI 0.177.4 offered the model both of these under the argv
+    // drep used before: `view_image` reads any local image path into the
+    // conversation (the read-only sandbox still permits reads), and the
+    // `collaboration` namespace spawns subagents. Neither is reached by
+    // `--disable multi_agent`, which now names only the deprecated v1 tools.
+    let args = invocation_args(
+        "gpt-5.6-sol",
+        None,
+        Path::new("/tmp/instructions.md"),
+        Path::new("/tmp/schema.json"),
+        Path::new("/tmp/cwd"),
+    )
+    .expect("paths");
+
+    assert!(
+        has_pair(&args, "--disable", "view_image"),
+        "view_image stays enabled: {args:?}"
+    );
+    assert!(
+        has_pair(&args, "-c", "agents.enabled=false"),
+        "subagent tools stay enabled: {args:?}"
     );
 }
 

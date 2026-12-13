@@ -236,9 +236,12 @@ The HTTP backend uses `open-agent-sdk`. The subscription backend invokes
 `codex exec --json` with ChatGPT authentication forced. It runs in an empty
 temporary working directory with an allowlisted environment, ephemeral state,
 read-only sandboxing, approval disabled, user/project configuration ignored,
-and every available tool surface disabled. The payload is written to stdin;
-the existing review contract is supplied as a replacement instructions file;
-a strict output schema constrains the final agent message.
+and every tool surface that can be switched off disabled, including the
+default-on `view_image` and the subagent tools behind `agents.enabled`. What
+Codex keeps (its `exec` host, `apply_patch` and MCP resource readers) reaches
+no file, network or server in that configuration. The payload is written to
+stdin; the existing review contract is supplied as a replacement instructions
+file; a strict output schema constrains the final agent message.
 
 The subprocess deadline covers stdin, stdout, stderr and exit. Output is
 bounded, the child is killed and reaped on timeout, and stderr is retained only

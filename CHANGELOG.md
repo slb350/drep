@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A Codex review can no longer view local images or start subagents. Codex CLI turns its
+  `view_image` tool on by default, and current releases offer the model a `collaboration`
+  namespace that spawns subagents, which `--disable multi_agent` no longer reaches. Run with
+  drep's arguments, Codex 0.177.4 and 0.150.0 offered both. A `view_image` call made through
+  Codex's JavaScript tool host read a PNG from outside the review's empty working directory and
+  sent it to the model, and the event stream drep checks for tool activity showed nothing but
+  the final message, so drep accepted the review as clean. drep now passes
+  `--disable view_image` and `-c agents.enabled=false`, and the same run fails with
+  `tools.view_image is not a function`.
+
 ## [3.1.12] - 2026-12-09
 
 ### Changed

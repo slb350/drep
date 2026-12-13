@@ -384,9 +384,21 @@ comes back.
   `forced_login_method = "chatgpt"`, user/project config and rules ignored,
   drep-owned replacement instructions, every tool surface disabled, an empty
   cwd, an allowlisted environment, read-only/no-approval isolation, a strict
-  output schema and ephemeral history. Codex owns login and token refresh;
-  `drep auth --provider codex` points to `codex login` and never touches the
-  endpoint-keyed store. Codex readiness uses `codex --version` plus
+  output schema and ephemeral history. "Every tool surface" is checked against
+  what Codex actually offers, not against the flag names: point a run at a
+  local Responses stand-in (`model_provider` overrides) and list the request's
+  tools, including those nested in the `exec` JavaScript host's description.
+  Codex enables new tools by default and retires flags quietly.
+  `--disable multi_agent` stopped reaching the subagent tools, which now need
+  `-c agents.enabled=false`. `view_image` is on by default and needs its own
+  `--disable`. A call made through the `exec` host never appears in the JSONL
+  stream, so the stream check below cannot replace these switches. With them,
+  Codex 0.177.4 still offers the `exec` host (no filesystem or network),
+  `apply_patch` (refused by the read-only sandbox and visible as `file_change`)
+  and MCP resource readers (no server is configured). Codex owns login and
+  token refresh; `drep auth --provider codex` points to `codex login` and
+  never touches the endpoint-keyed store.
+  Codex readiness uses `codex --version` plus
   `codex -c forced_login_method="chatgpt" login status` reduced to the CLI
   version and the ChatGPT-auth fact, avoiding `codex doctor --json`'s full
   SQLite integrity and session-rollout scans (which can exceed the 30s
