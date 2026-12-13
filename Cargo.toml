@@ -51,7 +51,20 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 # Deterministic tool output parsing and asynchronous process execution.
 regex = "1.13"
-serde_json = "1.0"
+# A version floor as well as a use: `^1.0` also admitted the versions two
+# advisories name for 1.0.156 - RUSTSEC-2026-0649 (deserializing `RawValue` from
+# a `Map` skips JSON validation, `>=1.0.131`) and RUSTSEC-2026-0650 (parsing a
+# `Value` from untrusted input bypasses the 128-level nesting guard and can
+# overflow the stack, `>=1.0.29`) - both fixed in 1.0.157, and 0650 is on a live
+# path: drep parses model and tool output with `from_str::<Value>`. The lockfile
+# pins this checkout, but a consumer resolving this crate takes whatever its own
+# resolver prefers, so the floor is the fix that ships. `^1.0.157` sits inside
+# every parent's requirement (`reqwest`'s `^1.0`, `open-agent-sdk` 0.11.13's own
+# `1.0.157`), so the graph keeps one shared copy and cannot force a second.
+# open-agent-sdk 0.11.13's floor does not replace this one: the
+# `open-agent-sdk = "0.11.3"` bound above still admits 0.11.3 through 0.11.12,
+# which declare none. Keep it until the SDK bound requires 0.11.13 or newer.
+serde_json = "1.0.157"
 tokio = { version = "1.53", features = ["io-util", "process", "rt-multi-thread", "macros", "time"] }
 # File discovery prunes ignored trees during the walk and understands
 # .gitignore without stat-ing every entry under them first.
