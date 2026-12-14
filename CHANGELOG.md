@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- A Codex review can no longer view local images or start subagents. Codex CLI turns its
+  `view_image` tool on by default, and current releases offer the model a `collaboration`
+  namespace that spawns subagents, which `--disable multi_agent` no longer reaches. Run with
+  drep's arguments, Codex 0.177.4 and 0.150.0 offered both. A `view_image` call made through
+  Codex's JavaScript tool host read a PNG from outside the review's empty working directory and
+  sent it to the model, and the event stream drep checks for tool activity showed nothing but
+  the final message, so drep accepted the review as clean. drep now passes
+  `--disable view_image` and `-c agents.enabled=false`, and the same run fails with
+  `tools.view_image is not a function`.
 - The lockfile takes `serde_json` 1.0.156 to 1.0.157 and `Cargo.toml` declares `serde_json = "1.0.157"` as a
   floor, for the two advisories `cargo audit` and `osv-scanner` reported against 1.0.156; their RustSec records,
   fetched this run, are the source for this. `RUSTSEC-2026-0649` reports that deserializing

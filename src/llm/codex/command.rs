@@ -88,6 +88,11 @@ pub(crate) fn invocation_args(
         OsString::from("project_doc_max_bytes=0"),
         OsString::from("-c"),
         OsString::from(toml_override("web_search", "disabled")),
+        // `agents.enabled` is what removes the subagent (`collaboration`)
+        // tools; `--disable multi_agent` below names only the deprecated v1
+        // feature and no longer reaches them.
+        OsString::from("-c"),
+        OsString::from("agents.enabled=false"),
         OsString::from("--disable"),
         OsString::from("shell_tool"),
         OsString::from("--disable"),
@@ -96,6 +101,10 @@ pub(crate) fn invocation_args(
         OsString::from("apps"),
         OsString::from("--disable"),
         OsString::from("multi_agent"),
+        // `view_image` is on by default and reads a local image file into the
+        // conversation; the read-only sandbox still permits that read.
+        OsString::from("--disable"),
+        OsString::from("view_image"),
         OsString::from("--disable"),
         OsString::from("hooks"),
         OsString::from("--disable"),
