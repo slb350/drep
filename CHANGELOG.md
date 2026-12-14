@@ -18,6 +18,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the final message, so drep accepted the review as clean. drep now passes
   `--disable view_image` and `-c agents.enabled=false`, and the same run fails with
   `tools.view_image is not a function`.
+- The lockfile takes `serde_json` 1.0.156 to 1.0.157 and `Cargo.toml` declares `serde_json = "1.0.157"` as a
+  floor, for the two advisories `cargo audit` and `osv-scanner` reported against 1.0.156; their RustSec records,
+  fetched this run, are the source for this. `RUSTSEC-2026-0649` reports that deserializing
+  `serde_json::value::RawValue` from a `serde_json::Map<String, Value>` holding untrusted data could yield content
+  that is not a single valid JSON value - a string smuggling a comma or newline into the structure `RawValue` is
+  commonly embedded into - affecting `>=1.0.131, <1.0.157`. `RUSTSEC-2026-0650` reports that a crafted input using
+  the `$serde_json::private::RawValue` marker bypasses the deserializer's 128-level nesting-depth guard and
+  overflows the stack while parsing a `Value`, affecting `>=1.0.29, <1.0.157`; the record categorises it as a
+  denial of service. 1.0.157 is the release that fixes both; its published sources change `raw.rs` and `de.rs`,
+  where both advisories place the fix.
+- drep reaches 0650, not 0649. Nothing in the tree deserializes `RawValue`, and the record states that
+  `from_str`/`from_slice`/`from_reader` and `from_value` deserialization is not affected by it; 0650 names plain
+  `Value` parsing, and drep parses untrusted model output, Codex JSONL lines and tool output with
+  `serde_json::from_str::<Value>`, so the floor closes a live route rather than only one closed by the lockfile.
+  The lock pins this checkout and a packaged build, but a consumer resolving `drep-ai` from the registry takes
+  whatever its own resolver prefers, and neither drep's former `^1.0` requirement nor `reqwest`'s `^1.0` excludes
+  the vulnerable range. `^1.0.157` sits inside every parent's requirement, so `cargo tree -i serde_json` still
+  prints a single `serde_json v1.0.157` over drep, `open-agent-sdk` and `reqwest` - one shared copy - and it
+  excludes a major line, so it cannot force a second. `open-agent-sdk` 0.11.13 declares the same floor, but the
+  `open-agent-sdk = "0.11.3"` bound still admits 0.11.3 through 0.11.12, which declare none, so drep's floor is
+  not redundant. No advisory is ignored or allowlisted: there is no `audit.toml` and no ignore entry.
+- The update's other security-relevant moves: the yanked `serde`, `serde_core` and `serde_derive` 1.0.229 the
+  audit warned about are replaced with 1.0.230, which fresh resolution excludes anyway, so no floor is needed;
+  and `open-agent-sdk` 0.11.12 to 0.11.13, whose own changelog cites both advisories above, declares the same
+  `serde_json` floor and changes no public API. The remaining moves - `cc` 1.14.0, `hyper` 1.13.1, `tokio`
+  1.54.2, `mio` 1.2.6, `socket2` 0.6.7, `rand` 0.10.5 and the rest - are the ordinary Rust 1.88-compatible
+  refresh; `rustls` 0.23.49 moves in the lockfile only, because nothing in the resolved graph compiles it.
 
 ## [3.1.12] - 2026-12-09
 
