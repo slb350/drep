@@ -975,7 +975,9 @@ comes back.
   or the spelling of the ref. Pin the tip once for hunk selection and the
   working-tree comparison. Git's :/ message search consumes the rest of its
   argument, so never append a peeling suffix to that selector.
-  Inputs without a base keep the branch identity.
+  Only a confirmed absent implicit HEAD warrants first-commit advice.
+  Preserve Git failures and bad base names. Inputs without a base keep the
+  branch identity.
   Commit a slot only for fresh findings that block under `--fail-on` after
   compile-claim suppression and acknowledgements, even on a mixed failure.
   Advisory findings and pure failures refund it.

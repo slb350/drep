@@ -88,7 +88,13 @@ pub(super) async fn range_result(
     result: Result<String, GitError>,
 ) -> Result<String, GitError> {
     match result {
-        Err(GitError::NonZero { .. }) if tip.is_none() && !super::has_head(root).await => {
+        Err(GitError::NonZero { .. })
+            if tip.is_none()
+                && matches!(
+                    git_query(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).await,
+                    Ok(None)
+                ) =>
+        {
             Err(GitError::NonZero {
                 code: None,
                 stderr: "the current branch has no commits yet, so there is nothing to \
