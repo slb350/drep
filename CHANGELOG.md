@@ -275,8 +275,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   retention in a single `read_dir` pass.
 - Updated `taiki-e/install-action` in `.github/build-setup.yml` to `v2.90.6` and regenerated
   `.github/workflows/release.yml` via `dist generate`.
-- A remote mutation run no longer leaves live named pipes in the checkout. `scripts/mutants-remote.sh` kept its SSH session's two control pipes under `target/mutants/remote-session-*` for the whole run, so a `grep -r` over the checkout could open one, read the transport's messages and hang both processes; one such search stalled a run for 25 minutes. The pipes are now made under the mutation scratch root beside the checkout and removed as soon as both ends are open. The EXIT and PIPE traps are installed before the pipes are made, the EXIT trap kills any session job still running, and each run first removes the session directories a killed run left behind in either place, stopping with an error if one cannot be removed. A failed result mirror now shows rsync's error beside its warning. `tests/mutants-remote.sh` checks this against ssh, rsync and mkfifo stand-ins, and `validate` and the macOS test job now stop after an hour instead of six.
-- A remote mutation run that ends early now stops its SSH session under bash 5. `scripts/mutants-remote.sh` backgrounded the session through a shell function, which bash runs in a subshell; bash 3.2 skipped that fork for the function's trailing `command ssh`, but bash 5 does not, so the cleanup killed and reaped the subshell and left ssh running with the checkout and host locks. The session now starts through `ai1_ssh_session`, which execs ssh, so the job is ssh itself on every bash.
+- A remote mutation run no longer leaves live named pipes in the checkout. `scripts/mutants-remote.sh` kept its SSH
+  session's two control pipes under `target/mutants/remote-session-*` for the whole run, so a `grep -r` over the
+  checkout could open one, read the transport's messages and hang both processes; one such search stalled a run for 25
+  minutes. The pipes are now made under the mutation scratch root beside the checkout and removed as soon as both ends
+  are open. The EXIT and PIPE traps are installed before the pipes are made, the EXIT trap kills any session job still
+  running, and each run first removes the session directories a killed run left behind in either place, stopping with an
+  error if one cannot be removed. A failed result mirror now shows rsync's error beside its warning.
+  `tests/mutants-remote.sh` checks this against ssh, rsync and mkfifo stand-ins, and `validate` and the macOS test job
+  now stop after an hour instead of six.
+- A remote mutation run that ends early now stops its SSH session under bash 5. `scripts/mutants-remote.sh` backgrounded
+  the session through a shell function, which bash runs in a subshell; bash 3.2 skipped that fork for the function's
+  trailing `command ssh`, but bash 5 does not, so the cleanup killed and reaped the subshell and left ssh running with
+  the checkout and host locks. The session now starts through `ai1_ssh_session`, which execs ssh, so the job is ssh
+  itself on every bash.
 
 ### Changed
 
@@ -373,7 +385,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The semantic review prompt for Python no longer asks the model to check PEP 8 naming and structure. ruff already enforces that style deterministically, and the semantic pass is told to omit nits, so the line only invited findings the pass is meant to skip.
+- The semantic review prompt for Python no longer asks the model to check PEP 8 naming and structure. ruff already
+  enforces that style deterministically, and the semantic pass is told to omit nits, so the line only invited findings
+  the pass is meant to skip.
 
 ## [3.1.7] - 2026-11-16
 
@@ -403,8 +417,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   so one stray `<pre` does not silence the rest of the file. Comments (condition 2) keep their
   existing handling, and containers such as a quote are not tracked. `tab_character`, `long_line` and
   `trailing_whitespace` still fire inside a block.
-- `go vet` is handed the package directory of each changed file, once, as `./dir`, in place of the files themselves. Handed files, it type-checks them as a package of their own, so a diff touching one file of a multi-file package reported every symbol the package's other files declare as an `undefined` finding, and a diff spanning two directories failed with "named files must all be in one directory", which made `drep check` exit 2 on any Go change across packages. Its findings are now narrowed back to the changed files, as clippy's and tsc's are, so a pre-existing finding in an untouched file of the same package does not block. `ToolSpec::accepts_files` is replaced by `ToolSpec::arguments`, a `ToolArguments` of `Files`, `GoPackages` or `Project`.
-- `go list -e -json` runs before `go vet`, because one directory with no buildable file, such as a `tools.go` behind `//go:build tools`, or one package with an unresolvable import aborts vet for every package in the call. A changed file the build excludes is now reported in the new `ToolOutcome::excluded` and is neither failed nor counted as compiled, the same as CI's `go vet ./...` treats it, and a package that fails to load reports its load errors as findings. A file whose `//go:build` line does not parse is vetted, not excluded, so it surfaces as that package's load error, and a directory `go` cannot place in the workspace makes the tool `Unavailable` with `go`'s own reason. Those, and every type-check failure `go vet` reports, block wherever they point: a commit that changes a signature in one file breaks the call in another, and the package that did not compile was not vetted. Such a finding in a file the commit did not touch is named from the repository root. A compile failure in a dependency, which `go list` does not see and `go vet` prints with no `vet:` prefix in a directory it was not handed, is kept the same way.
+- `go vet` is handed the package directory of each changed file, once, as `./dir`, in place of the files themselves.
+  Handed files, it type-checks them as a package of their own, so a diff touching one file of a multi-file package
+  reported every symbol the package's other files declare as an `undefined` finding, and a diff spanning two directories
+  failed with "named files must all be in one directory", which made `drep check` exit 2 on any Go change across
+  packages. Its findings are now narrowed back to the changed files, as clippy's and tsc's are, so a pre-existing
+  finding in an untouched file of the same package does not block. `ToolSpec::accepts_files` is replaced by
+  `ToolSpec::arguments`, a `ToolArguments` of `Files`, `GoPackages` or `Project`.
+- `go list -e -json` runs before `go vet`, because one directory with no buildable file, such as a `tools.go` behind
+  `//go:build tools`, or one package with an unresolvable import aborts vet for every package in the call. A changed
+  file the build excludes is now reported in the new `ToolOutcome::excluded` and is neither failed nor counted as
+  compiled, the same as CI's `go vet ./...` treats it, and a package that fails to load reports its load errors as
+  findings. A file whose `//go:build` line does not parse is vetted, not excluded, so it surfaces as that package's load
+  error, and a directory `go` cannot place in the workspace makes the tool `Unavailable` with `go`'s own reason. Those,
+  and every type-check failure `go vet` reports, block wherever they point: a commit that changes a signature in one
+  file breaks the call in another, and the package that did not compile was not vetted. Such a finding in a file the
+  commit did not touch is named from the repository root. A compile failure in a dependency, which `go list` does not
+  see and `go vet` prints with no `vet:` prefix in a directory it was not handed, is kept the same way.
 
 ### Changed
 
@@ -705,9 +734,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Security:** a repository can no longer make drep read or write files outside it through a committed symbolic link, and a parse error no longer prints the file it failed to parse. `check` and `acknowledge` read `.drep/acknowledgements.toml` through a link, and the "could not parse" error printed the line the parse failed on. A branch under review that committed the store as a link to `~/.netrc` therefore printed a password, and one linked to `/proc/self/environ` printed the whole process environment, every exported API key included. `acknowledge` also wrote the store through a linked `.drep` directory, and `drep init` appended its `drep.toml` entry through a linked `.gitignore`, editing the file it pointed to outside the repository, or creating it when the link was dangling. A link at `.drep` or at the store is now refused, `drep init` reports a linked `.gitignore` instead of writing it (git does not follow one either), and an acknowledgement parse error carries toml's message alone, excerpted. A corrupt credential store's parse error quoted the line it failed on too, which in that file is an endpoint and its key, so `drep auth list`, `check` and `init` could print a stored key; it now carries the message alone.
-- `lint-docs` no longer reports a URL inside a raw HTML tag as a `bare_url`. `<img
-  src="https://...">` and `<a href="https://...">`, the usual way a README centres a logo or links
+- **Security:** a repository can no longer make drep read or write files outside it through a committed symbolic link,
+  and a parse error no longer prints the file it failed to parse. `check` and `acknowledge` read
+  `.drep/acknowledgements.toml` through a link, and the "could not parse" error printed the line the parse failed on. A
+  branch under review that committed the store as a link to `~/.netrc` therefore printed a password, and one linked to
+  `/proc/self/environ` printed the whole process environment, every exported API key included. `acknowledge` also wrote
+  the store through a linked `.drep` directory, and `drep init` appended its `drep.toml` entry through a linked
+  `.gitignore`, editing the file it pointed to outside the repository, or creating it when the link was dangling. A link
+  at `.drep` or at the store is now refused, `drep init` reports a linked `.gitignore` instead of writing it (git does
+  not follow one either), and an acknowledgement parse error carries toml's message alone, excerpted. A corrupt
+  credential store's parse error quoted the line it failed on too, which in that file is an endpoint and its key, so
+  `drep auth list`, `check` and `init` could print a stored key; it now carries the message alone.
+- `lint-docs` no longer reports a URL inside a raw HTML tag as a `bare_url`.
+  `<img src="https://...">` and `<a href="https://...">`, the usual way a README centres a logo or links
   an image, were reported with the rest of the tag (`https://example.com/a.png">`) as the URL, and
   the advice to wrap it as `[text](url)` would break the tag. A tag is recognised by CommonMark's
   grammar for raw HTML, so `x<y https://example.com>` is still plain text, and only the tag is
@@ -719,13 +758,75 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Security:** a model's unknown severity and a file's name can no longer drive the terminal reading `check`'s or `lint-docs`' text output. A finding whose `severity` was not one drep knows failed the file with a "malformed finding" reason that quoted the value whole, so a model steered by the code under review could put an escape sequence such as an OSC 52 clipboard write, a newline forging a report line, or kilobytes of text into the "could not be analyzed" block. A file name is the repository's text too, and a branch under review can name a file with an escape sequence or a newline in it: the diff decodes git's quoting back to those bytes, and the finding line and the failure block printed them raw. The quoted severity is now bounded and has its control characters replaced, and a file name holding a control character is printed as a quoted, escaped string, in full. Every other name prints as before. `--format json` escapes ESC and the other C0 control characters, and is unchanged.
-- **Security:** text from a model or an endpoint can no longer drive the terminal reading drep's output. `check`'s text output printed a finding's kind (the model's `category`) and its suggestion as they came, so a model steered by the code under review could send an escape sequence, such as an OSC 52 clipboard write, or a newline that printed a forged finding line. An HTTP endpoint's error response reached the "could not be analyzed" block whole, at any length and with its escape sequences, and a provider that went down repeated it for every later file it skipped. `drep init` printed the endpoint's model names in its menu as sent, and offered a model whose id held an escape sequence. Kinds, suggestions and endpoint error bodies are now bounded and have their control characters replaced, as finding messages already were, model names in the menu are too, and a listed model whose id holds a control character is no longer offered. `--format json`, which escapes ESC and the other C0 control characters, was not affected.
-- `lint-docs` reads code fences as CommonMark does, so a document that renders correctly no longer fails the hook. It treated every line starting with three backticks as a toggle, which reported `unclosed_code_fence`, the one finding `--fail-on error` blocks on, for a `~~~` sample holding a backtick line, for a four-backtick fence documenting a three-backtick sample, and for a block holding a line with an info string, and read the contents of a `~~~` sample as prose, so a shebang line in one was a heading with no space after its `#`. Three or more backticks or tildes now open a block, only the same character at least as long with nothing after it closes it, and a block left open runs to the end of the file. A document with a real unclosed `~~~` fence is now reported too, and the suggestion no longer tells its author to close it with backticks. An `<https://...>` autolink is no longer reported as a `bare_url`.
-- `lint-docs` reads inline code spans as CommonMark does. A span is opened by a run of backticks and closed by the next run of the same length, so a URL or bracket inside a double-backtick span, the documented way to show a literal backtick, was reported as a `bare_url` or an unbalanced bracket. A run of backticks with no partner of its own length is now plain text, and a later span on the line still counts as code.
-- The crates.io publish job runs in a `release` environment that deploys only from `v*` tags, which only repository admins can create, as crates.io recommends for trusted publishing, so a copy of the workflow anywhere else cannot obtain a publishing token.
-- **Security:** `check --staged` no longer lets its linters pass content the commit does not hold. The semantic review reads the committing index, but ruff, eslint, clippy and the other deterministic tools read the working tree, so after a partial `git add -p`, an edit made after staging, or a commit from an alternate index they linted the working-tree version and a lint-failing staged file could pass. In staged mode drep lists every file whose working-tree state the commit does not hold, untracked files git does not ignore, a dirty submodule whatever `diff.ignoreSubmodules` says, and an edit to a file marked `assume-unchanged` or `skip-worktree` included (a flagged file is compared with its index blob, a flagged link by its text, a flagged submodule by its checked-out commit and its own changes), and a file a clean filter rewrites whose raw bytes differ from what checking out its blob writes (Git LFS aside), and a linter that would read one no longer runs. A whole-project tool, or one that can follow imports or sourced files (every per-file tool but gofmt, hadolint and ktlint, which read only the files they are given; a `.luacheckrc` is a Lua script that can load more, and a PHPCS ruleset can name custom sniffs), is refused by any of them, since a path dependency, an import or a sourced helper can sit anywhere in the repository, under any name and in another language (a C++ file includes a C header). The other three are refused by a file they lint or one of their config markers in the file's directory or any above it, followed through a symlink to its target, a link whose target was deleted included. drep reads the listing NUL-separated, so a name that begins with a space is itself. Each file it would have linted fails with `uncommitted_changes`, naming the paths and suggesting `git stash --keep-index --include-untracked`. A file whose linter's configuration is staged but missing from the working tree fails the same way rather than going unlinted, a nested marker such as Checkstyle's `config/checkstyle/checkstyle.xml` and one a sparse checkout left out included; a staged file a sparse checkout left out refuses its tool, which could never read it, and the checkout's other absent files refuse nothing. Files git ignores stay out of it: dependencies, build outputs and generated code such as `node_modules` and `target/` are what a tool reads in every mode, CI included, and no commit holds them. drep never modifies the working tree, and a commit made from a working tree that holds exactly what is staged is unaffected (#39).
-- **Security:** `check --staged` and `lint-docs --staged` run from a pre-commit hook no longer pass `git commit -a`, `git commit <paths>` or a commit from an index the committer chose unreviewed. Those commits are made from an index git names to the hook in `GIT_INDEX_FILE`; drep removed the variable with the rest of the hook's git environment, read `.git/index` as it stood before the commit, and reported "No issues found" for changes it never saw. The staged diff now reads the index the hook names when the hook runs in the repository being checked, and a hook index it cannot resolve fails the review. `lint-docs --staged` also reads each document's content from that index rather than from the working tree, so it reviews what the commit records after a partial `git add` too, and no longer blocks a clean commit over an unstaged edit. Run from a subdirectory, the staged and branch queries behind `check` and `lint-docs` now cover every file the commit or branch changes and name each one from that directory (`../README.md` for one above it), whatever `diff.relative` says. Before, `lint-docs --staged` there reported every staged document unreadable and exited 2, and under `diff.relative=true` it left out every file outside the directory and read the top level's document in place of a staged one of the same name, and passed it. A file above that directory takes no linter configuration from it: `sub/..` compared as inside `sub/`, so the top level's `top.js` could be checked against `sub/`'s configuration.
+- **Security:** a model's unknown severity and a file's name can no longer drive the terminal reading `check`'s or
+  `lint-docs`' text output. A finding whose `severity` was not one drep knows failed the file with a "malformed finding"
+  reason that quoted the value whole, so a model steered by the code under review could put an escape sequence such as
+  an OSC 52 clipboard write, a newline forging a report line, or kilobytes of text into the "could not be analyzed"
+  block. A file name is the repository's text too, and a branch under review can name a file with an escape sequence or
+  a newline in it: the diff decodes git's quoting back to those bytes, and the finding line and the failure block
+  printed them raw. The quoted severity is now bounded and has its control characters replaced, and a file name holding
+  a control character is printed as a quoted, escaped string, in full. Every other name prints as before.
+  `--format json` escapes ESC and the other C0 control characters, and is unchanged.
+- **Security:** text from a model or an endpoint can no longer drive the terminal reading drep's output. `check`'s text
+  output printed a finding's kind (the model's `category`) and its suggestion as they came, so a model steered by the
+  code under review could send an escape sequence, such as an OSC 52 clipboard write, or a newline that printed a forged
+  finding line. An HTTP endpoint's error response reached the "could not be analyzed" block whole, at any length and
+  with its escape sequences, and a provider that went down repeated it for every later file it skipped. `drep init`
+  printed the endpoint's model names in its menu as sent, and offered a model whose id held an escape sequence. Kinds,
+  suggestions and endpoint error bodies are now bounded and have their control characters replaced, as finding messages
+  already were, model names in the menu are too, and a listed model whose id holds a control character is no longer
+  offered. `--format json`, which escapes ESC and the other C0 control characters, was not affected.
+- `lint-docs` reads code fences as CommonMark does, so a document that renders correctly no longer fails the hook. It
+  treated every line starting with three backticks as a toggle, which reported `unclosed_code_fence`, the one finding
+  `--fail-on error` blocks on, for a `~~~` sample holding a backtick line, for a four-backtick fence documenting a
+  three-backtick sample, and for a block holding a line with an info string, and read the contents of a `~~~` sample as
+  prose, so a shebang line in one was a heading with no space after its `#`. Three or more backticks or tildes now open
+  a block, only the same character at least as long with nothing after it closes it, and a block left open runs to the
+  end of the file. A document with a real unclosed `~~~` fence is now reported too, and the suggestion no longer tells
+  its author to close it with backticks. An `<https://...>` autolink is no longer reported as a `bare_url`.
+- `lint-docs` reads inline code spans as CommonMark does. A span is opened by a run of backticks and closed by the next
+  run of the same length, so a URL or bracket inside a double-backtick span, the documented way to show a literal
+  backtick, was reported as a `bare_url` or an unbalanced bracket. A run of backticks with no partner of its own length
+  is now plain text, and a later span on the line still counts as code.
+- The crates.io publish job runs in a `release` environment that deploys only from `v*` tags, which only repository
+  admins can create, as crates.io recommends for trusted publishing, so a copy of the workflow anywhere else cannot
+  obtain a publishing token.
+- **Security:** `check --staged` no longer lets its linters pass content the commit does not hold. The semantic review
+  reads the committing index, but ruff, eslint, clippy and the other deterministic tools read the working tree, so after
+  a partial `git add -p`, an edit made after staging, or a commit from an alternate index they linted the working-tree
+  version and a lint-failing staged file could pass. In staged mode drep lists every file whose working-tree state the
+  commit does not hold, untracked files git does not ignore, a dirty submodule whatever `diff.ignoreSubmodules` says,
+  and an edit to a file marked `assume-unchanged` or `skip-worktree` included (a flagged file is compared with its index
+  blob, a flagged link by its text, a flagged submodule by its checked-out commit and its own changes), and a file a
+  clean filter rewrites whose raw bytes differ from what checking out its blob writes (Git LFS aside), and a linter that
+  would read one no longer runs. A whole-project tool, or one that can follow imports or sourced files (every per-file
+  tool but gofmt, hadolint and ktlint, which read only the files they are given; a `.luacheckrc` is a Lua script that
+  can load more, and a PHPCS ruleset can name custom sniffs), is refused by any of them, since a path dependency, an
+  import or a sourced helper can sit anywhere in the repository, under any name and in another language (a C++ file
+  includes a C header). The other three are refused by a file they lint or one of their config markers in the file's
+  directory or any above it, followed through a symlink to its target, a link whose target was deleted included. drep
+  reads the listing NUL-separated, so a name that begins with a space is itself. Each file it would have linted fails
+  with `uncommitted_changes`, naming the paths and suggesting `git stash --keep-index --include-untracked`. A file whose
+  linter's configuration is staged but missing from the working tree fails the same way rather than going unlinted, a
+  nested marker such as Checkstyle's `config/checkstyle/checkstyle.xml` and one a sparse checkout left out included; a
+  staged file a sparse checkout left out refuses its tool, which could never read it, and the checkout's other absent
+  files refuse nothing. Files git ignores stay out of it: dependencies, build outputs and generated code such as
+  `node_modules` and `target/` are what a tool reads in every mode, CI included, and no commit holds them. drep never
+  modifies the working tree, and a commit made from a working tree that holds exactly what is staged is unaffected
+  (#39).
+- **Security:** `check --staged` and `lint-docs --staged` run from a pre-commit hook no longer pass `git commit -a`,
+  `git commit <paths>` or a commit from an index the committer chose unreviewed. Those commits are made from an index
+  git names to the hook in `GIT_INDEX_FILE`; drep removed the variable with the rest of the hook's git environment, read
+  `.git/index` as it stood before the commit, and reported "No issues found" for changes it never saw. The staged diff
+  now reads the index the hook names when the hook runs in the repository being checked, and a hook index it cannot
+  resolve fails the review. `lint-docs --staged` also reads each document's content from that index rather than from the
+  working tree, so it reviews what the commit records after a partial `git add` too, and no longer blocks a clean commit
+  over an unstaged edit. Run from a subdirectory, the staged and branch queries behind `check` and `lint-docs` now cover
+  every file the commit or branch changes and name each one from that directory (`../README.md` for one above it),
+  whatever `diff.relative` says. Before, `lint-docs --staged` there reported every staged document unreadable and exited
+  2, and under `diff.relative=true` it left out every file outside the directory and read the top level's document in
+  place of a staged one of the same name, and passed it. A file above that directory takes no linter configuration from
+  it: `sub/..` compared as inside `sub/`, so the top level's `top.js` could be checked against `sub/`'s configuration.
 - `check --staged`, `check --diff`, `check --pre-commit-push` and
   `lint-docs --staged` no longer pass a changed file unreviewed. When its name
   held a space, a non-ASCII letter such as `é`, a quote or a backslash, which
@@ -772,7 +873,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Both mutation lanes start from a clean checkout. cargo-mutants 27.1.0 builds
   every mutant in a copy of the tree without `target/`, so the retained
   `target/` never shortened a sweep.
-- The Codex stdin-writer test (`a_direct_child_exit_cannot_leave_the_stdin_writer_waiting_on_a_grandchild`) required the call to finish within 3 seconds and failed under full-suite load at 4.12 s. On Linux it guarded nothing: dash gives a background command `/dev/null` as stdin, so its grandchild never held the pipe. The grandchild now holds stdin under either shell and drains it once Codex is reaped, so a writer that waits past Codex's exit, grace period included, returns a false success and fails the test with no clock involved. Every fake Codex fixture in the codex and chain tests now shares one generous 30-second deadline from `test_support`, where they had 5 or 10 seconds, along with the clean-review output they had each copied.
+- The Codex stdin-writer test (`a_direct_child_exit_cannot_leave_the_stdin_writer_waiting_on_a_grandchild`) required the
+  call to finish within 3 seconds and failed under full-suite load at 4.12 s. On Linux it guarded nothing: dash gives a
+  background command `/dev/null` as stdin, so its grandchild never held the pipe. The grandchild now holds stdin under
+  either shell and drains it once Codex is reaped, so a writer that waits past Codex's exit, grace period included,
+  returns a false success and fails the test with no clock involved. Every fake Codex fixture in the codex and chain
+  tests now shares one generous 30-second deadline from `test_support`, where they had 5 or 10 seconds, along with the
+  clean-review output they had each copied.
 
 ### Changed
 
@@ -802,14 +909,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `reqwest` stays on the 0.12 line at 0.12.28: 0.13 is a semver-major release
   outside `Cargo.toml`'s `0.12` requirement, and `open-agent-sdk` 0.11.5 still
   depends on 0.12, whose copy drep shares rather than building a second one.
-- CI's Linux lane builds every item's documentation (`cargo doc --no-deps --all-features --document-private-items`), whose warnings Cargo.toml's `[lints]` already denies. Clippy does not run rustdoc's lints and most modules are private, so a broken intra-doc link such as the one just fixed in `src/cli/check/refusal.rs` passed every gate.
+- CI's Linux lane builds every item's documentation (`cargo doc --no-deps --all-features --document-private-items`),
+  whose warnings Cargo.toml's `[lints]` already denies. Clippy does not run rustdoc's lints and most modules are
+  private, so a broken intra-doc link such as the one just fixed in `src/cli/check/refusal.rs` passed every gate.
 - Refresh the Rust 1.88-compatible lockfile to `hyper-rustls` 0.27.10 and
   `rand` 0.10.3, and pin the current Rust-toolchain and install Action
   revisions by exact SHA. Synchronize workflow labels and repository guidance
   with the completed homelab-ai-1 runner migration.
 - Refresh compatible Rust dependencies and pin `taiki-e/install-action`
   2.87.21 by its upstream commit in validation, mutation and release setup.
-- Pull requests from this repository's own branches now run diff mutation on ai-1 after Linux and macOS validation pass, as pushes to `main` already did. A pull request mutates its head commit over the changes since it left its base branch (`base.sha...head.sha`), and a newer push to it cancels the superseded run. Forked pull requests still never reach a homelab runner.
+- Pull requests from this repository's own branches now run diff mutation on ai-1 after Linux and macOS validation pass,
+  as pushes to `main` already did. A pull request mutates its head commit over the changes since it left its base branch
+  (`base.sha...head.sha`), and a newer push to it cancels the superseded run. Forked pull requests still never reach a
+  homelab runner.
 
 ## [3.1.1] - 2026-09-19
 
