@@ -41,6 +41,9 @@ fn each_complete_input_mode_is_independently_authoritative() {
     args.staged = true;
     assert!(!is_completion_scope(&args));
     assert!(is_authoritative(&args));
+    args.paths.clear();
+    args.push_gate = true;
+    assert!(!is_completion_scope(&args));
 }
 
 fn committed_round(claim: Claim) -> u32 {
@@ -384,8 +387,10 @@ async fn linked_worktrees_store_their_budgets_in_separate_git_directories() {
         String::from_utf8_lossy(&add_worktree.stderr)
     );
 
-    let main_budget = Budget::for_repo(&main, 3).await.expect("main budget");
-    let linked_budget = Budget::for_repo(&linked, 3).await.expect("linked budget");
+    let main_budget = Budget::for_repo(&main, None, 3).await.expect("main budget");
+    let linked_budget = Budget::for_repo(&linked, None, 3)
+        .await
+        .expect("linked budget");
 
     assert_ne!(main_budget.directory(), linked_budget.directory());
     assert_eq!(committed_round(main_budget.claim().expect("main round")), 1);

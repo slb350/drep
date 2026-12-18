@@ -35,6 +35,7 @@ use crate::test_support::write_executable;
 /// input-resolution step.
 pub(super) fn work_for(paths: &[PathBuf]) -> Work {
     Work {
+        review_base: None,
         lint_only: Vec::new(),
         reviewed_directories: std::collections::BTreeSet::new(),
         by_file: paths

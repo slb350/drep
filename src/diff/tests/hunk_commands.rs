@@ -206,5 +206,19 @@ async fn hunks_between_reports_plainly_when_the_repo_has_no_commits() {
     );
 }
 
+#[tokio::test]
+async fn a_broken_repository_preserves_the_range_error() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_support::git_unresolvable(dir.path());
+    let err = crate::diff::hunks_between(dir.path(), "HEAD", None, files::is_scan_target)
+        .await
+        .expect_err("invalid Git metadata");
+    assert!(!err.to_string().contains("use --staged"), "{err}");
+    assert!(matches!(
+        err,
+        crate::diff::GitError::NonZero { code: Some(_), .. }
+    ));
+}
+
 /// The empty tree's well-known SHA, as git itself defines it.
 const EMPTY_TREE_SHA: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

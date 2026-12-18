@@ -970,16 +970,25 @@ comes back.
   advisory lock serializes claim, commit, refund and reset across branch
   identities; each lease carries an owner token that must still match before a
   process may commit or refund it, so a stale owner cannot alter a successor's
-  slot. The slot is committed only when the fresh result still has an
-  actionable finding after
-  compile-claim suppression and acknowledgements; a clean answer or pure
-  analysis failure refunds it, while a mixed finding and failure consumes it.
+  slot. For `--diff` and pre-commit ranges, resolve the base once to a
+  commit and use it for both the diff and the budget. Never key on the tip
+  or the spelling of the ref. Pin the tip once for hunk selection and the
+  working-tree comparison. Git's :/ message search consumes the rest of its
+  argument, so never append a peeling suffix to that selector.
+  Only a confirmed absent implicit HEAD warrants first-commit advice.
+  Preserve Git failures and bad base names. Inputs without a base keep the
+  branch identity.
+  Commit a slot only for fresh findings that block under `--fail-on` after
+  compile-claim suppression and acknowledgements, even on a mixed failure.
+  Advisory findings and pure failures refund it.
   Once a slot is reserved, selected misses bypass cache so a concurrent cache
   write cannot be relabelled as this process's fresh response.
   Cached verdicts and deterministic tools remain available at the limit, but a
   cold miss becomes `ReviewLimit` and exits 2 without contacting a provider.
-  A clean complete diff, pre-commit-push or bare push-gate check resets committed
-  rounds; staged subsets and named paths cannot erase full-branch state. Reset
+  A passing nonempty full diff, pre-commit-push or bare push-gate check
+  resets its committed rounds, including on a complete cache-only hit.
+  Test the verdict before converting a successful warm to exit 3. Cache misses,
+  staged subsets and named paths cannot erase full-branch state. Reset
   preserves another process's pending lease and removes empty branch state.
   Claim, commit and reset I/O failures are fatal because they are authoritative
   quota transitions; only response-cache maintenance is best-effort. A

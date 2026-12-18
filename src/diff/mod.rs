@@ -368,23 +368,36 @@ pub(crate) async fn staged_work(
 }
 
 /// Branch-range hunks and differences from the range tip, resolved from one
-/// shared [`WorkingView`] while overlapping `git diff` with view discovery.
+/// shared [`WorkingView`] and pinned commits for both queries.
 pub(crate) async fn branch_work(
     root: &Path,
     git_ref: &str,
     tip: Option<&str>,
     wanted: fn(&Path) -> bool,
-) -> Result<(Vec<Hunk>, Uncommitted), GitError> {
-    let commit = tip.unwrap_or("HEAD");
-    let (hunks, view_and_diverging) =
-        tokio::join!(since_hunks(root, git_ref, tip, wanted), async {
-            let view = WorkingView::of(root).await?;
-            let diverging = diverging_from_with(root, &view, commit).await?;
-            Ok::<_, GitError>((view.prefix, diverging))
-        });
-    let hunks = hunks?;
-    let (prefix, diverging) = view_and_diverging?;
-    Ok((hunks_from(hunks, &prefix), diverging))
+) -> Result<(String, Vec<Hunk>, Uncommitted), GitError> {
+    let end = tip.unwrap_or("HEAD");
+    refuse_flag_like(git_ref)?;
+    refuse_flag_like(end)?;
+    let range = async {
+        // One lookup for identical names, even if the ref moves mid-check.
+        if git_ref == end {
+            let oid = git::range_result(root, tip, git::range_commit(root, end).await).await?;
+            return Ok::<_, GitError>((oid.clone(), oid));
+        }
+        let (base, end) = tokio::join!(
+            git::range_commit(root, git_ref),
+            git::range_commit(root, end)
+        );
+        Ok((base?, git::range_result(root, tip, end).await?))
+    };
+    let (range, view) = tokio::join!(range, WorkingView::of(root));
+    let (base, end) = range?;
+    let view = view?;
+    let (hunks, diverging) = tokio::join!(
+        since_hunks(root, &base, Some(&end), wanted),
+        diverging_from_with(root, &view, &end)
+    );
+    Ok((base, hunks_from(hunks?, &view.prefix), diverging?))
 }
 
 /// `git diff <ref>...<HEAD|empty-tree>` in whichever output mode is wanted.
@@ -421,23 +434,12 @@ async fn since_diff(
     // tree - git rejects `<ref>...4b825dc` with "Invalid symmetric difference
     // expression" whatever `<ref>` is. So the fallback could never produce a
     // diff; it only turned "this repo has no commits" into a confusing message
-    // about symmetric differences. A repo with an unborn HEAD also has no ref
-    // to diff *from*, so there is nothing to salvage - say so plainly.
+    // about symmetric differences. An implicit tip needs a commit on the current branch.
     let ref_b = tip.unwrap_or("HEAD");
     let spec = format!("{git_ref}...{ref_b}");
     let selection = [&[mode][..], moves.flags(), &[&spec]].concat();
-    match git_diff(root, &selection, GitEnv::Scrubbed).await {
-        Ok(diff) => Ok(diff),
-        Err(GitError::NonZero { .. }) if tip.is_none() && !has_head(root).await => {
-            Err(GitError::NonZero {
-                code: None,
-                stderr: "this repository has no commits yet, so there is nothing to \
-                         diff against; use --staged before the first commit"
-                    .to_owned(),
-            })
-        }
-        Err(err) => Err(err),
-    }
+    let result = git_diff(root, &selection, GitEnv::Scrubbed).await;
+    git::range_result(root, tip, result).await
 }
 
 /// Refuse a ref that git would parse as an option.

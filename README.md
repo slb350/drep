@@ -95,16 +95,16 @@ cold review. When every review is cached, the push continues immediately. On a
 cache miss, drep completes and caches the review but deliberately stops that
 push with exit 3; run `git push` again and the cache-only retry reconnects and
 finishes quickly. Findings and analysis failures keep their normal exit codes,
-so only a successful cache warm asks for the retry. Fresh semantic remediation
-is bounded to three finding-producing rounds by default; cached reviews remain
-available after that limit.
+so only a successful cache warm asks for the retry. By default, up to three
+fresh rounds can report blocking semantic findings against the same push
+base. Cached reviews remain available after that limit.
 
 To adopt drep through [pre-commit](https://pre-commit.com) instead:
 
 ```yaml
 repos:
   - repo: https://github.com/slb350/drep
-    rev: v3.2.0
+    rev: v3.2.1
     hooks:
       - id: drep-check-push   # pre-push: what the push touches
       # - id: drep-check      # pre-commit: staged files
@@ -285,13 +285,17 @@ for review again.
 
 ### Autonomous remediation
 
-drep enforces at most three fresh, finding-producing semantic remediation
-rounds per branch and worktree by default. `--staged`, `--diff`,
-`--pre-commit-push`, and a bare `--push-gate` participate; named-path checks do
-not. A round is retained only when an uncached provider response still has an
-actionable finding after compiler-grounded suppression and acknowledgements.
-Clean responses and pure analysis failures refund their reservation, while a
-clean complete diff or push-gate check resets the completed cycle.
+The default limit is three rounds per branch and worktree. For `--diff` and
+pre-commit push ranges, the base commit identifies the cycle. Fixes to the
+local tip share that limit until the check passes or the remote advances.
+Staged checks, bare push gates and all-files pushes without a base use the
+branch budget. Named paths are outside the limit.
+
+Only fresh findings that still block under `--fail-on` after compiler checks
+and acknowledgements consume a round. With `--fail-on error`, warnings remain
+visible and cost no rounds. Without a threshold all model findings are advisory.
+A passing, nonempty full diff or push check clears its cycle, including on a
+`--cache-only` hit. A cache miss, partial check or failed analysis cannot clear it.
 
 At the limit, deterministic checks and cached LLM verdicts still run, but a
 cold semantic cache miss exits 2 without contacting a provider. Raise the

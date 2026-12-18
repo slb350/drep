@@ -85,7 +85,7 @@ pub(super) async fn complete(
     } else if !policy.authoritative || args.unlimited_reviews {
         LiveReview::Unbounded
     } else {
-        let resolved = Budget::for_repo(root, policy.limit).await?;
+        let resolved = Budget::for_repo(root, work.review_base.as_deref(), policy.limit).await?;
         let claim = resolved.claim()?;
         budget = Some(resolved);
         match claim {

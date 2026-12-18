@@ -87,7 +87,7 @@ pub struct CheckOutcome {
 
 /// Visible accounting for a fresh semantic review.
 pub enum ReviewActivity {
-    /// Actionable findings survived suppression and acknowledgement, consuming
+    /// Blocking findings survived suppression and acknowledgement, consuming
     /// one remediation round.
     Counted { round: u32, limit: u32 },
     /// An authoritative clean result completed the current review cycle.
@@ -288,7 +288,7 @@ pub(crate) async fn run_against(
     let mut review_activity = None;
     match live_review {
         semantic::LiveReview::Reserved(claim) => {
-            if !live_result.findings.is_empty() {
+            if semantic_blocks(&live_result.findings, args.fail_on) {
                 let round = claim.round();
                 claim.commit()?;
                 review_activity = Some(ReviewActivity::Counted {
@@ -307,28 +307,6 @@ pub(crate) async fn run_against(
     }
     llm_result.merge(live_result);
 
-    if review_budget::is_completion_scope(args)
-        && !args.cache_only
-        && !work.by_file.is_empty()
-        && work.read_failures.is_empty()
-        && tool_findings.is_empty()
-        && tool_failures.is_empty()
-        && llm_result.findings.is_empty()
-        && llm_result.failed_files.is_empty()
-    {
-        // Reset is an authoritative quota-state transition, not cache
-        // maintenance. Failing it closed keeps this result from claiming a
-        // cycle reset that the next invocation cannot observe.
-        let reset = if let Some(budget) = &budget {
-            budget.reset()?
-        } else {
-            Budget::for_repo(root, effective_limit).await?.reset()?
-        };
-        if should_report_reset(live_answered, reset) {
-            review_activity = Some(ReviewActivity::Reset);
-        }
-    }
-
     let mut failures: BTreeMap<PathBuf, FailureReason> = BTreeMap::new();
     // Union order is the reporting priority: a file that could not be read
     // keeps that reason over a later layer's view of the same path.
@@ -346,6 +324,27 @@ pub(crate) async fn run_against(
         exit: Exit::Clean,
     };
     outcome.exit = gate(&outcome, args.fail_on);
+    // A complete cached verdict can finish a cycle too. Check the gate
+    // before translating a successful cold push into the reconnect signal.
+    if outcome.exit == Exit::Clean
+        && review_budget::is_completion_scope(args)
+        && !work.by_file.is_empty()
+    {
+        // Reset is an authoritative quota-state transition, not cache
+        // maintenance. Failing it closed keeps this result from claiming a
+        // cycle reset that the next invocation cannot observe.
+        let reset = if let Some(budget) = &budget {
+            budget.reset()?
+        } else {
+            Budget::for_repo(root, work.review_base.as_deref(), effective_limit)
+                .await?
+                .reset()?
+        };
+        if should_report_reset(live_answered, reset) {
+            outcome.review_activity = Some(ReviewActivity::Reset);
+        }
+    }
+
     if warmed_for_push && outcome.exit == Exit::Clean {
         outcome.retry_push = true;
         outcome.exit = Exit::CacheMiss;
@@ -516,9 +515,7 @@ fn gate(outcome: &CheckOutcome, fail_on: Option<Severity>) -> Exit {
     if any_blocking_tool_finding(&outcome.tool_findings) {
         return Exit::FoundIssues;
     }
-    if let Some(threshold) = fail_on
-        && findings::any_at_or_above(&outcome.llm_findings, threshold)
-    {
+    if semantic_blocks(&outcome.llm_findings, fail_on) {
         return Exit::FoundIssues;
     }
     // The earlier arm returned for every non-cache failure, so only cache
@@ -527,6 +524,10 @@ fn gate(outcome: &CheckOutcome, fail_on: Option<Severity>) -> Exit {
         return Exit::CacheMiss;
     }
     Exit::Clean
+}
+
+fn semantic_blocks(findings: &[Finding], fail_on: Option<Severity>) -> bool {
+    fail_on.is_some_and(|threshold| findings::any_at_or_above(findings, threshold))
 }
 
 /// A tool finding always blocks. A deterministic tool's verdict is the

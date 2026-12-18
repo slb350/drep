@@ -52,6 +52,9 @@ const _: () = assert!(READ_MAX_BYTES >= crate::analysis::payload::PAYLOAD_MAX_BY
 /// hunks per file, and the files that could not be read for one of the
 /// well-defined reasons (rather than silently dropped).
 pub struct Work {
+    /// The exact base commit used for the diff. A new tip against this
+    /// base is still part of the same remediation cycle.
+    pub(super) review_base: Option<String>,
     /// One entry per file, each holding that file's hunks.
     ///
     /// Ordered, not keyed: in the diff modes `group_by_file` builds it from a
@@ -175,23 +178,24 @@ pub async fn resolve(args: &CheckArgs, root: &Path, collect_policy_scope: bool) 
         return resolve_pre_commit(root, &PreCommitPush::from_env()?, collect_policy_scope).await;
     }
 
-    let (hunks, uncommitted) = if args.staged {
+    if let Some(base) = &args.diff {
+        return resolve_range(root, base, args.tip.as_deref(), collect_policy_scope).await;
+    }
+    if args.staged {
         // The semantic layer reads the staged hunks while the deterministic
         // layer reads the working tree, so staged mode also asks which files
         // differ between the two or exist untracked. Both queries share one
         // working-tree view so prefix and index resolution happen once.
-        diff::staged_work(root, files::is_scan_target).await?
-    } else if let Some(git_ref) = args.diff.as_deref() {
-        diff::branch_work(root, git_ref, args.tip.as_deref(), files::is_scan_target).await?
-    } else {
-        return resolve_paths(&args.paths, root, collect_policy_scope);
-    };
-    Ok(work_from_diff(
-        root,
-        hunks,
-        uncommitted,
-        collect_policy_scope,
-    ))
+        let (hunks, uncommitted) = diff::staged_work(root, files::is_scan_target).await?;
+        return Ok(work_from_diff(
+            root,
+            None,
+            hunks,
+            uncommitted,
+            collect_policy_scope,
+        ));
+    }
+    resolve_paths(&args.paths, root, collect_policy_scope)
 }
 
 /// Resolve an already-parsed pre-commit context.
@@ -203,22 +207,27 @@ pub(crate) async fn resolve_pre_commit(
     pre_commit: &PreCommitPush,
     collect_policy_scope: bool,
 ) -> Result<Work> {
-    // The name-only queries used to run first as an error probe and have
-    // their results discarded. They buy nothing: `staged_hunks` and
-    // `hunks_since` go through the same `staged_diff`/`since_diff` helpers,
-    // with the same `has_head` probe, the same dash-guard on the ref, and the
-    // same error paths - so they fail on exactly the conditions the probe was
-    // watching for. Each discarded call cost two `git` spawns (~37 ms
-    // measured), paid on every pre-commit and pre-push run before any useful
-    // work started.
-    let (hunks, uncommitted) = match pre_commit {
+    match pre_commit {
         PreCommitPush::Range { from, to } => {
-            diff::branch_work(root, from, Some(to), files::is_scan_target).await?
+            resolve_range(root, from, Some(to), collect_policy_scope).await
         }
-        PreCommitPush::AllFiles => return resolve_paths(&[], root, collect_policy_scope),
-    };
+        PreCommitPush::AllFiles => resolve_paths(&[], root, collect_policy_scope),
+    }
+}
+
+/// Resolve once so aliases share rounds and a moving ref cannot charge a
+/// different commit from the one reviewed.
+async fn resolve_range(
+    root: &Path,
+    base: &str,
+    tip: Option<&str>,
+    collect_policy_scope: bool,
+) -> Result<Work> {
+    let (base, hunks, uncommitted) =
+        diff::branch_work(root, base, tip, files::is_scan_target).await?;
     Ok(work_from_diff(
         root,
+        Some(base),
         hunks,
         uncommitted,
         collect_policy_scope,
@@ -228,12 +237,14 @@ pub(crate) async fn resolve_pre_commit(
 /// Assemble [`Work`] from diff hunks and uncommitted working-tree paths.
 fn work_from_diff(
     root: &Path,
+    review_base: Option<String>,
     hunks: Vec<Hunk>,
     uncommitted: diff::Uncommitted,
     collect_policy_scope: bool,
 ) -> Work {
     let by_file = group_by_file(hunks);
     Work {
+        review_base,
         reviewed_directories: hunk_directories(root, &by_file, collect_policy_scope),
         by_file,
         read_failures: BTreeMap::new(),
@@ -327,6 +338,7 @@ fn resolve_paths(paths: &[PathBuf], root: &Path, collect_policy_scope: bool) -> 
         by_file.push(vec![Hunk::whole_file(path, &content)]);
     }
     Ok(Work {
+        review_base: None,
         by_file,
         read_failures,
         lint_only,

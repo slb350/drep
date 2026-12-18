@@ -57,6 +57,55 @@ pub(crate) async fn run_git(root: &Path, args: &[&str]) -> Result<String, GitErr
     spawn_git(root, args, GitEnv::Scrubbed).await
 }
 
+/// Resolve the commit once before comparing hunks and working-tree content.
+pub(super) async fn range_commit(root: &Path, name: &str) -> Result<String, GitError> {
+    // A :/ search already selects a commit. Everything following the slash
+    // belongs to the pattern, including an appended peeling suffix.
+    let revision = if name.starts_with(":/") {
+        name
+    } else {
+        &format!("{name}^{{commit}}")
+    };
+    run_git(
+        root,
+        &["rev-parse", "--verify", "--end-of-options", revision],
+    )
+    .await
+    .map_err(|error| match error {
+        GitError::NonZero { code, stderr } => GitError::NonZero {
+            code,
+            stderr: format!("could not resolve {name:?}: {stderr}"),
+        },
+        other => other,
+    })
+}
+
+/// Tip resolution and the diff itself can both fail before the first commit.
+/// An explicit tip does not require a checked-out HEAD.
+pub(super) async fn range_result(
+    root: &Path,
+    tip: Option<&str>,
+    result: Result<String, GitError>,
+) -> Result<String, GitError> {
+    match result {
+        Err(GitError::NonZero { .. })
+            if tip.is_none()
+                && matches!(
+                    git_query(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).await,
+                    Ok(None)
+                ) =>
+        {
+            Err(GitError::NonZero {
+                code: None,
+                stderr: "the current branch has no commits yet, so there is nothing to \
+                         diff against; use --staged before the first commit"
+                    .to_owned(),
+            })
+        }
+        other => other,
+    }
+}
+
 /// How a spawned git sees the environment drep inherited.
 #[derive(Clone, Copy)]
 pub(super) enum GitEnv<'a> {

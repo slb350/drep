@@ -135,21 +135,28 @@ cleanup and optional refactors.
 Authoritative staged, diff, pre-commit-push and bare push-gate checks enforce a
 three-round semantic-remediation budget by default. The accounting is
 two-phase: an atomic pending slot is reserved before a cold provider request,
-then retained only if the fresh result still has an actionable finding after
-compile-claim suppression and acknowledgements. Clean results and pure
-analysis failures refund the slot. Mixed findings and failures retain it.
+then retained only if a fresh finding blocks under the same `--fail-on`
+threshold as the exit gate after compile-claim suppression and acknowledgements.
+A fresh blocker retains the slot even on partial failure. Advisory results and
+pure failures refund it.
 Cached verdicts and deterministic tools remain available at the limit; a cold
 semantic miss becomes `ReviewLimit` and exits 2 without contacting a provider.
 Once reserved, the selected misses bypass cache so a concurrently published
 cache entry cannot be counted as this process's fresh response.
 
 The slots live under the current worktree's Git directory, partitioned by
-branch identity. A worktree-wide advisory lock and fixed, atomically-created
+branch identity. Range checks append the resolved base commit to that identity
+before hashing. The same commit feeds the diff, so aliases share a cycle,
+changes to the local tip retain it and a new remote base starts a new cycle.
+Checks without a base retain the branch-only key.
+A worktree-wide advisory lock and fixed, atomically-created
 filenames prevent concurrent checks from oversubscribing the configured limit.
 Each pending lease carries an owner token; commit and refund verify it while
 holding the same lock, so an expired owner cannot alter its successor's slot. A
-clean complete diff, pre-commit-push or bare push-gate check removes committed
-slots while preserving another process's pending reservation. Empty branch
+passing, nonempty full diff, pre-commit-push or bare push-gate check removes
+committed slots while preserving another process's pending reservation. This
+includes a complete cache-only hit. The gate decides completion before the
+warm-and-reconnect handshake changes a successful exit to 3. Empty branch
 state is removed. Pending or incomplete slots older than seven days are
 recoverable after a killed process. `max_review_rounds` defaults to 3;
 `--max-review-rounds N` raises it for one run and `--unlimited-reviews` is the
