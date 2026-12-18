@@ -49,7 +49,7 @@ fn detect_index(path: &Path) -> Option<usize> {
         .map(without_name_padding)
         && let Some(index) = by_extension(ext)
     {
-        return Some(index);
+        return (!definitions::is_generated(all_languages()[index], path)).then_some(index);
     }
     let name = path.file_name()?.to_str()?;
     by_filename(without_name_padding(name)).or_else(|| by_filename_stem(name))

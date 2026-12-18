@@ -5,7 +5,8 @@ and their mutation offloads. The homelab repository's `docs/37-homelab-1-ci-retu
 status and recovery. The transport's historical `AI1_*` names and
 `mutants-ai1-transport.sh` filename remain compatibility interfaces.
 
-Instructions for coding agents working in this repository. This file is tracked and authoritative. A local `CLAUDE.md` stays gitignored; it imports this file with `@AGENTS.md` and may add private notes.
+Instructions for coding agents working in this repository. This file is tracked and authoritative. A local `CLAUDE.md`
+stays gitignored; it imports this file with `@AGENTS.md` and may add private notes.
 
 ## What drep is
 
@@ -67,7 +68,10 @@ post-commit backup of gitignored files. With it set, git looks **only** in
 name exists there. The `pre-push` chainer must `exec`, which is how the local
 hook inherits stdin and therefore the refs being pushed.
 
-The pre-push hook sends each changed file to the review backends that the local, gitignored `drep.toml` selects, and needs only the credential those entries name: none for a credentialless endpoint or the keyless `codex` preset, otherwise the `${VAR}` an entry's `api_key` references or a key stored with `drep auth`. When that key is kept in the gitignored `.env`, export it for the push:
+The pre-push hook sends each changed file to the review backends that the local, gitignored `drep.toml` selects, and
+needs only the credential those entries name: none for a credentialless endpoint or the keyless `codex` preset,
+otherwise the `${VAR}` an entry's `api_key` references or a key stored with `drep auth`. When that key is kept in the
+gitignored `.env`, export it for the push:
 
 ```sh
 set -a && . ./.env && set +a && git push origin HEAD
@@ -93,7 +97,9 @@ Each of these is a rule with a defect behind it. Changing one means the defect
 comes back.
 
 - **Mutation scope follows the trigger.** The local hook tests the staged diff;
-  CI tests the complete diff of a trusted `main` push, or of a pull request from a branch of this repository (base to head, on the head tree), after Linux and macOS validation pass; fork pull requests never reach the mutation runner. Full sweeps run separately. `scripts/mutants-run.sh`
+  CI tests the complete diff of a trusted `main` push, or of a pull request from a branch of this repository (base to
+  head, on the head tree), after Linux and macOS validation pass; fork pull requests never reach the mutation runner.
+  Full sweeps run separately. `scripts/mutants-run.sh`
   owns the pass/fail rule for all three. A surviving mutant is a test that cannot tell correct from
   incorrect behaviour - fix the test, never exclude the mutant. Glob marker
   tests must reject another extension in the same workspace and a matching
@@ -806,8 +812,24 @@ comes back.
 - **`tsc` also takes no file arguments from drep.** Passing a source path makes
   TypeScript ignore `tsconfig.json`, so it runs the configured project and its
   diagnostics are narrowed back to the requested files just like clippy.
-- **`go vet` is handed package directories, not files** (`ToolArguments::GoPackages`). Handed files, it type-checks them as a package of their own: a diff touching one file of a multi-file package reports every symbol its siblings declare as `undefined`, and a diff spanning two directories fails with "named files must all be in one directory", which is `Unavailable` and exit 2. Each directory goes once as `./dir`, since `go` reads an unprefixed one as an import path, and the findings are narrowed back to the requested files like clippy's.
-- **`go vet` is all-or-nothing for one call, so `go list -e -json` runs first** (`runner/go_packages.rs`). A directory with no buildable file (`//go:build tools`) or a package with an unresolvable import aborts every other package in the call, which reported a real finding elsewhere as nothing at all. A file the build excludes goes to `ToolOutcome::excluded` and leaves the batch: not failed, not compiled, as CI's `go vet ./...` treats it. A package that fails to load contributes its load errors as findings and vet does not run. A file with a malformed `//go:build` line is listed under `InvalidGoFiles`, which counts as in the build so the package error reaches the reader instead of the file being skipped; a directory with no `Dir` in `go list`'s answer is `Unavailable`. Those, and every `vet:`-prefixed type-check failure, are `TYPE_CHECK_KIND` findings that narrowing keeps wherever they point: a commit that changes a signature in `a.go` breaks the call in `b.go`, and the package that did not compile was not vetted. A finding in a directory vet was not handed is kept too. Vet analyzes only the packages it is handed, so that finding is a dependency that failed to compile, printed with no `vet:` prefix, and `go list` does not see it because it loads without type-checking. Such a finding names a file nobody asked about, so `run_one` respells it from the repository root rather than the module root.
+- **`go vet` is handed package directories, not files** (`ToolArguments::GoPackages`). Handed files, it type-checks them
+  as a package of their own: a diff touching one file of a multi-file package reports every symbol its siblings declare
+  as `undefined`, and a diff spanning two directories fails with "named files must all be in one directory", which is
+  `Unavailable` and exit 2. Each directory goes once as `./dir`, since `go` reads an unprefixed one as an import path,
+  and the findings are narrowed back to the requested files like clippy's.
+- **`go vet` is all-or-nothing for one call, so `go list -e -json` runs first** (`runner/go_packages.rs`). A directory
+  with no buildable file (`//go:build tools`) or a package with an unresolvable import aborts every other package in the
+  call, which reported a real finding elsewhere as nothing at all. A file the build excludes goes to
+  `ToolOutcome::excluded` and leaves the batch: not failed, not compiled, as CI's `go vet ./...` treats it. A package
+  that fails to load contributes its load errors as findings and vet does not run. A file with a malformed `//go:build`
+  line is listed under `InvalidGoFiles`, which counts as in the build so the package error reaches the reader instead of
+  the file being skipped; a directory with no `Dir` in `go list`'s answer is `Unavailable`. Those, and every
+  `vet:`-prefixed type-check failure, are `TYPE_CHECK_KIND` findings that narrowing keeps wherever they point: a commit
+  that changes a signature in `a.go` breaks the call in `b.go`, and the package that did not compile was not vetted. A
+  finding in a directory vet was not handed is kept too. Vet analyzes only the packages it is handed, so that finding is
+  a dependency that failed to compile, printed with no `vet:` prefix, and `go list` does not see it because it loads
+  without type-checking. Such a finding names a file nobody asked about, so `run_one` respells it from the repository
+  root rather than the module root.
 - **A non-zero exit with zero parsed findings is `Unavailable` whenever the
   parser skips input it does not recognise.** The position/tsc/MSBuild parsers
   skip by design, so a run whose every diagnostic is of a shape they do not
@@ -970,6 +992,16 @@ comes back.
   hand the remaining findings to the user instead of bypassing the limit.
   Review-cycle state lives under the current worktree's Git directory, never
   in the content-addressed response cache.
+- **Godot scripts and shaders are distinct review languages.** See
+  [the language registry](src/languages/definitions/godot.rs). Keep the
+  engine cache out of named, Git and walked Godot inputs. Only the two
+  gdlint config names opt scripts into linting. Test mixed lint and parse
+  failures before changing the diagnostic stream or format.
+- **Keep the published source filter aligned with the registry.** Shaders
+  lack an identify tag. Pre-commit also drops paths missing on disk before
+  filtering, so the push adapter needs `always_run` for non-HEAD tips.
+  Validate manifest changes with `pre-commit validate-manifest` and exercise
+  the filters through pre-commit's Python regex engine as well as Rust tests.
 - **The published pre-commit pre-push hook resolves refs, not filenames.**
   `--pre-commit-push` reads pre-commit's FROM/TO environment and hands the
   exact range to `hunks_between`; `pass_filenames: false` is load-bearing,
@@ -1052,7 +1084,11 @@ comes back.
   30 seconds while its internal runner accepts an explicit test deadline.
   Comments state current contracts
   and non-obvious reasons; development history belongs in the changelog.
-- **Process-boundary fixtures prove ordering causally, never by elapsed time.** A test about which of two processes finishes first makes the order observable (a fixture that holds a pipe until the other process has been reaped, then drains it) instead of timing the call against a deadline, which a loaded suite exceeds. A shell fixture hands a pipe to a background command on another descriptor, because dash, `/bin/sh` on the Linux runners, gives a background command `/dev/null` as stdin.
+- **Process-boundary fixtures prove ordering causally, never by elapsed time.** A test about which of two processes
+  finishes first makes the order observable (a fixture that holds a pipe until the other process has been reaped, then
+  drains it) instead of timing the call against a deadline, which a loaded suite exceeds. A shell fixture hands a pipe
+  to a background command on another descriptor, because dash, `/bin/sh` on the Linux runners, gives a background
+  command `/dev/null` as stdin.
 - **Cross-module fixtures live in `src/test_support.rs`.** Reuse its SSE,
   retry and model-registry builders; `fast_retry_client` must not override
   `max_attempts`. Integration tests are separate crates and share
@@ -1363,7 +1399,13 @@ job leaves it out, download `artifacts-dist-manifest` from the successful
 release run. Verify its tag and platform archive checksums against the public
 release, then attach the manifest without replacing any existing asset.
 
-The version in `Cargo.toml` is the single source. The annotated tag `vX.Y.Z` on main drives both publication paths: `.github/workflows/release.yml` builds the four targets, creates the GitHub release and pushes the Homebrew formula, and `.github/workflows/publish-crate.yml` publishes the same tagged commit to crates.io through trusted publishing, since cargo-dist does not publish Rust crates. `publish-crate.yml` runs in the `release` environment, which deploys only from `v*` tags; a repository ruleset lets only admins create, move or delete a `v*` tag, and the crate's crates.io trusted publisher requires the environment. Run `cargo publish --dry-run --locked` before tagging. Jobsy's release flow (Scheduled maintenance, below) does both; by hand:
+The version in `Cargo.toml` is the single source. The annotated tag `vX.Y.Z` on main drives both publication paths:
+`.github/workflows/release.yml` builds the four targets, creates the GitHub release and pushes the Homebrew formula, and
+`.github/workflows/publish-crate.yml` publishes the same tagged commit to crates.io through trusted publishing, since
+cargo-dist does not publish Rust crates. `publish-crate.yml` runs in the `release` environment, which deploys only from
+`v*` tags; a repository ruleset lets only admins create, move or delete a `v*` tag, and the crate's crates.io trusted
+publisher requires the environment. Run `cargo publish --dry-run --locked` before tagging. Jobsy's release flow
+(Scheduled maintenance, below) does both; by hand:
 
 ```sh
 cargo publish --dry-run --locked
@@ -1371,15 +1413,27 @@ git tag -a vX.Y.Z -m "vX.Y.Z"
 git push origin vX.Y.Z
 ```
 
-A stable tag needs both prerequisites in place: the `slb350/homebrew-tap` repository, and a `HOMEBREW_TAP_TOKEN` secret on `slb350/drep`. A prerelease tag (`v2.0.0-alpha.1`) does not - dist gates the formula push on `!announcement_is_prerelease`, so that job skips. The secret is a fine-grained token limited to `slb350/homebrew-tap` with Contents read and write and nothing else, because every workflow run in this repository, on any branch, can read a repository secret, and cargo-dist's Homebrew job cannot run in an environment that would hold it instead.
+A stable tag needs both prerequisites in place: the `slb350/homebrew-tap` repository, and a `HOMEBREW_TAP_TOKEN` secret
+on `slb350/drep`. A prerelease tag (`v2.0.0-alpha.1`) does not - dist gates the formula push on
+`!announcement_is_prerelease`, so that job skips. The secret is a fine-grained token limited to `slb350/homebrew-tap`
+with Contents read and write and nothing else, because every workflow run in this repository, on any branch, can read a
+repository secret, and cargo-dist's Homebrew job cannot run in an environment that would hold it instead.
 
 ## Scheduled maintenance
 
-Jobsy on homelab-ai-1 runs this repository's scheduled maintenance as a weekly dependency-security job, a weekly improvement job, and a weekly security review. Each works in a fresh checkout of main and opens a draft pull request from a `jobsy/` branch.
+Jobsy on homelab-ai-1 runs this repository's scheduled maintenance as a weekly dependency-security job, a weekly
+improvement job, and a weekly security review. Each works in a fresh checkout of main and opens a draft pull request
+from a `jobsy/` branch.
 
-A daily Jobsy review job reviews each open `jobsy/` pull request against this file, fixes it on its own branch when it is not solid, and merges it with a merge commit once every check on the reviewed head has passed; Jobsy refuses the merge otherwise. A weekly Jobsy release job decides under the release rules in this file whether the merged work warrants a release, and if so opens a `jobsy/release/` pull request that bumps the version and moves the changelog entries. When that pull request merges, Jobsy pushes the annotated tag on the merge commit, and the release and publish-crate workflows publish it. No Jobsy job pushes main directly or publishes from its own host.
+A daily Jobsy review job reviews each open `jobsy/` pull request against this file, fixes it on its own branch when it
+is not solid, and merges it with a merge commit once every check on the reviewed head has passed; Jobsy refuses the
+merge otherwise. A weekly Jobsy release job decides under the release rules in this file whether the merged work
+warrants a release, and if so opens a `jobsy/release/` pull request that bumps the version and moves the changelog
+entries. When that pull request merges, Jobsy pushes the annotated tag on the merge commit, and the release and
+publish-crate workflows publish it. No Jobsy job pushes main directly or publishes from its own host.
 
-Mutation testing runs in CI on each Jobsy pull request: `rust.yml` mutates the pull request's diff once Linux and macOS validation pass, and again the diff pushed to main after a merge; `mutants.yml` runs the weekly full sweep.
+Mutation testing runs in CI on each Jobsy pull request: `rust.yml` mutates the pull request's diff once Linux and macOS
+validation pass, and again the diff pushed to main after a merge; `mutants.yml` runs the weekly full sweep.
 
 ## Remotes
 

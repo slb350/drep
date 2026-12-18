@@ -42,7 +42,7 @@ source, `files::is_markdown` is markdown, and nothing satisfies both.
 | `cli/init/` | `drep.toml` and native git hooks; `presets`, `config_file`, `hooks` |
 | `cli/render.rs` | the finding line and the "could not be analyzed" block, shared |
 | `languages/spec.rs` | `ToolSpec`, `LanguageSupport`, the registry |
-| `languages/definitions.rs` | the language table: extensions, tools, conventions |
+| `languages/definitions/` | the language table: extensions, tools, conventions |
 | `languages/runner/` | tool resolution, execution, and the output parsers |
 | `files/` | file-class predicates, the walk, and CLI path expansion |
 | `diff/` | `--staged` and `--diff <ref>`, by shelling out to git |
@@ -70,9 +70,13 @@ source, `files::is_markdown` is markdown, and nothing satisfies both.
 
 `languages/` is the only place a language is named. A `LanguageSupport` carries
 its extensions, its deterministic tools and the conventions its prompt names;
-`registry::detect(path)` answers "which language" everywhere. There is no
-`if python` branch in the tree, so adding a language is an entry in
-`definitions.rs`.
+`languages::detect(path)` answers "which language" everywhere. Register a
+family under `definitions/` and include its paths in the published hook filter.
+The Godot family separates GDScript from shader code and excludes engine
+cache paths even for Git hunks and named files that bypass the walker.
+The gdlint parser reads stderr because gdtoolkit 4.8 text output includes
+parse failures there. Its GitLab JSON can omit those failures from a batch
+that also contains ordinary lint findings.
 
 **Deterministic** findings come from the project's own tools and always gate.
 Three rules govern them:
@@ -91,11 +95,32 @@ Three rules govern them:
 
 A whole-project tool is invoked bare and its findings narrowed to the files
 being checked: `cargo clippy` rejects path arguments, and passing paths to
-`tsc` makes it ignore `tsconfig.json`, so both use `ToolArguments::Project`. `go vet` uses `ToolArguments::GoPackages`: it is handed each changed file's package directory once, as `./dir`, because handed files it type-checks them as a package of their own, and its findings are narrowed the same way. `go list -e -json` runs first, because one directory with no buildable file or one package that fails to load aborts vet for every package in the call: a file the build excludes is reported in `ToolOutcome::excluded` and leaves the batch, neither failed nor compiled, and a package's load errors become its findings in place of a vet run. A type-check or load failure is kept through narrowing wherever it points, since the package it names was not vetted. So is a finding in a directory vet was not handed, which is a dependency that did not compile.
+`tsc` makes it ignore `tsconfig.json`, so both use `ToolArguments::Project`. `go vet` uses `ToolArguments::GoPackages`:
+it is handed each changed file's package directory once, as `./dir`, because handed files it type-checks them as a
+package of their own, and its findings are narrowed the same way. `go list -e -json` runs first, because one directory
+with no buildable file or one package that fails to load aborts vet for every package in the call: a file the build
+excludes is reported in `ToolOutcome::excluded` and leaves the batch, neither failed nor compiled, and a package's load
+errors become its findings in place of a vet run. A type-check or load failure is kept through narrowing wherever it
+points, since the package it names was not vetted. So is a finding in a directory vet was not handed, which is a
+dependency that did not compile.
 Clippy's process ceiling is 30 minutes because Cargo's build-lock wait happens
 inside that process; other tools retain the two-minute default.
 
-Under `--staged` the tools read the working tree while the commit holds the committing index. drep lists every path whose working-tree state that index does not hold, untracked files git does not ignore, dirty submodules, edits to files marked `assume-unchanged` or `skip-worktree`, which `git diff` hides, and files whose raw bytes a clean filter hides, included (`diff::uncommitted_paths`); a `skip-worktree` file a sparse checkout left out is index-only, which no tool can read but which can still configure one, and which refuses the task whose batch it is. Files git ignores are left out: dependencies, build outputs and generated code are what a tool reads in every mode, and no commit holds them, and refuses a tool that would read one. A tool `ToolSpec::reads_other_sources` says reads beyond its files (every whole-project tool, and a per-file tool that follows imports or sourced files) is refused by any of them; one that reads only its files by a file it lints or one of its config markers rooted in the file's directory or any above it within the root, matched through a symlink by its target too, a marker link to a deleted target included. A file whose tool's configuration is staged but missing from the working tree fails too. Each such file fails with `uncommitted_changes`; drep never modifies the working tree. `--diff` and `--pre-commit-push` check a commit too, the tip (`HEAD` without `--tip`), so they refuse in the same way: they list those paths and every path the index does not share with the tip (`diff::diverging_from`). A push of a branch that is not checked out therefore refuses its linters rather than linting another tree.
+Under `--staged` the tools read the working tree while the commit holds the committing index. drep lists every path
+whose working-tree state that index does not hold, untracked files git does not ignore, dirty submodules, edits to files
+marked `assume-unchanged` or `skip-worktree`, which `git diff` hides, and files whose raw bytes a clean filter hides,
+included (`diff::uncommitted_paths`); a `skip-worktree` file a sparse checkout left out is index-only, which no tool can
+read but which can still configure one, and which refuses the task whose batch it is. Files git ignores are left out:
+dependencies, build outputs and generated code are what a tool reads in every mode, and no commit holds them, and
+refuses a tool that would read one. A tool `ToolSpec::reads_other_sources` says reads beyond its files (every
+whole-project tool, and a per-file tool that follows imports or sourced files) is refused by any of them; one that reads
+only its files by a file it lints or one of its config markers rooted in the file's directory or any above it within the
+root, matched through a symlink by its target too, a marker link to a deleted target included. A file whose tool's
+configuration is staged but missing from the working tree fails too. Each such file fails with `uncommitted_changes`;
+drep never modifies the working tree. `--diff` and `--pre-commit-push` check a commit too, the tip (`HEAD` without
+`--tip`), so they refuse in the same way: they list those paths and every path the index does not share with the tip
+(`diff::diverging_from`). A push of a branch that is not checked out therefore refuses its linters rather than linting
+another tree.
 
 **Semantic** findings come from the model and inform unless `--fail-on` opts
 them into gating. The model parses nothing, which is why multi-language support
@@ -606,7 +631,8 @@ private user homes remain unavailable. The service PATH also includes its
 dedicated Cargo bin directory because global jobs download a cached `dist`
 there without adding that directory to `GITHUB_PATH`.
 
-`.github/workflows/rust.yml` runs format, clippy, a warning-denied rustdoc build of every item including private ones, tests and the 1.88 MSRV check
+`.github/workflows/rust.yml` runs format, clippy, a warning-denied rustdoc build of every item including private ones,
+tests and the 1.88 MSRV check
 in one homelab-1 allocation, plus the test suite on the native Mac mini. Both
 stable toolchains include Clippy: the test suite runs a real Rust fixture to
 verify compiler-grounded semantic suppression. Its jobs
@@ -616,7 +642,15 @@ Cargo binary caching. The action's default save cleanup removes every binary
 that existed when the job began, but these self-hosted runners keep pinned
 publisher tools in that same Cargo bin directory. Registry, Git and target
 caching remain enabled without allowing validation to delete host-owned tools.
-After the Linux and macOS jobs pass a trusted push to `main` or a pull request from one of this repository's own branches, `rust.yml` mutates only production code in that change's diff on the dedicated homelab-1 mutation runner; forked pull requests are skipped, as they are for validation. A push diffs `github.event.before` against `github.sha`. A pull request checks out its head commit rather than GitHub's merge commit and diffs it against its base SHA from their merge base: cargo-mutants refuses a diff whose new side does not match the tree it mutates, and a two-dot diff against a base branch that has moved on would include lines only the base changed. The job fetches full history so both ends of either diff are present, and refuses an empty end, which git would read as `HEAD` and turn into an empty diff that cargo-mutants passes. A new push to a pull request cancels that pull request's superseded run; every main push keeps its own.
+After the Linux and macOS jobs pass a trusted push to `main` or a pull request from one of this repository's own
+branches, `rust.yml` mutates only production code in that change's diff on the dedicated homelab-1 mutation runner;
+forked pull requests are skipped, as they are for validation. A push diffs `github.event.before` against `github.sha`. A
+pull request checks out its head commit rather than GitHub's merge commit and diffs it against its base SHA from their
+merge base: cargo-mutants refuses a diff whose new side does not match the tree it mutates, and a two-dot diff against a
+base branch that has moved on would include lines only the base changed. The job fetches full history so both ends of
+either diff are present, and refuses an empty end, which git would read as `HEAD` and turn into an empty diff that
+cargo-mutants passes. A new push to a pull request cancels that pull request's superseded run; every main push keeps its
+own.
 `.github/workflows/mutants.yml` owns the exhaustive sweep: it runs weekly or by explicit dispatch, refuses a
 manual ref outside the default branch, and never triggers for a push or pull
 request. Both mutation lanes pin `cargo-mutants` 27.1.0 and start from a clean

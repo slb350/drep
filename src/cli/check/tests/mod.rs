@@ -15,6 +15,7 @@ mod deterministic_staged;
 mod failover_report;
 mod failures;
 mod gating;
+mod godot;
 mod input;
 mod marker_refusal;
 mod marker_refusal_diff;

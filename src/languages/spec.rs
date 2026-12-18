@@ -35,6 +35,7 @@ pub enum OutputFormat {
     Credo,
     Sqlfluff,
     Msbuild,
+    Gdlint,
 }
 
 impl OutputFormat {

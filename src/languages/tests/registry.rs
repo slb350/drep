@@ -195,7 +195,9 @@ fn all_languages_returns_every_registered_language() {
             "elixir",
             "sql",
             "docker",
-            "lua"
+            "lua",
+            "gdscript",
+            "godot_shader",
         ]
     );
 }

@@ -57,6 +57,9 @@ const REGISTERED_EXTENSIONS: &[&str] = &[
     ".sql",
     ".dockerfile",
     ".lua",
+    ".gd",
+    ".gdshader",
+    ".gdshaderinc",
 ];
 
 #[test]

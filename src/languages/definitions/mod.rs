@@ -11,6 +11,8 @@
 //! `files::tests::predicates`, whose hand-written copy is what lets the scan
 //! predicate be checked against something other than the lookup it is testing.
 //!
+//! Keep the source path filter in `.pre-commit-hooks.yaml` in sync too.
+//!
 //! `config_files` is what makes a tool run at all: drep checks a project against
 //! the style that project has *chosen*, so a repo with no eslint config gets no
 //! eslint findings rather than a wall of default-preset complaints.
@@ -22,6 +24,7 @@ mod c_family;
 mod docker;
 mod elixir;
 mod go;
+mod godot;
 mod javascript;
 mod jvm;
 mod lua;
@@ -38,6 +41,8 @@ pub use c_family::{C, CPP, CPPCHECK, CSHARP, DOTNET_FORMAT};
 pub use docker::{DOCKER, HADOLINT};
 pub use elixir::{CREDO, ELIXIR};
 pub use go::{GO, GO_VET, GOFMT};
+pub(super) use godot::is_generated;
+pub use godot::{GDLINT, GDSCRIPT, GODOT_SHADER};
 pub use javascript::{ESLINT, JAVASCRIPT, SVELTE, TSC, TYPESCRIPT, VUE};
 pub use jvm::{CHECKSTYLE, GROOVY, JAVA, KOTLIN, KTLINT, SCALA};
 pub use lua::{LUA, LUACHECK};
@@ -92,6 +97,7 @@ pub(crate) static ALL_LANGUAGES: LazyLock<Vec<&'static LanguageSupport>> = LazyL
         sql::FAMILY,
         docker::FAMILY,
         lua::FAMILY,
+        godot::FAMILY,
     ]
     .concat()
 });

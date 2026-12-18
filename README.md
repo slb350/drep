@@ -104,7 +104,7 @@ To adopt drep through [pre-commit](https://pre-commit.com) instead:
 ```yaml
 repos:
   - repo: https://github.com/slb350/drep
-    rev: v3.1.14
+    rev: v3.2.0
     hooks:
       - id: drep-check-push   # pre-push: what the push touches
       # - id: drep-check      # pre-commit: staged files
@@ -213,12 +213,38 @@ Three rules decide what runs:
 | SQL | `.sql` | sqlfluff |
 | Docker | `Dockerfile`, `Containerfile`, `.dockerfile` | hadolint |
 | Lua | `.lua` | luacheck |
+| GDScript | `.gd` | gdlint (opt-in) |
+| Godot Shader | `.gdshader` `.gdshaderinc` | none |
 
 A language is matched on file extension, and on the whole file name for the
 files that have no extension - `Dockerfile`, `Gemfile`, `Rakefile`. Extension
 wins where both could match, so `Dockerfile.ts` is TypeScript. Docker's names
 also claim their dotted variants (`Dockerfile.dev`, `Containerfile.prod`),
 the per-environment family multi-image layouts produce.
+
+Godot support starts in v3.2.0. Pin pre-commit to v3.2.0 or later for
+GDScript and Godot Shader coverage. The manifest
+uses a path filter for staged and full checks. Its push hook always invokes
+the ref adapter so a file absent from the checkout can still be reviewed.
+The push hook runs even when pre-commit file filters match nothing. Use
+Drep's site refusal policy to keep a repository out of semantic review.
+
+GDScript and Godot Shader have separate Godot 4.x review prompts. Neither
+requires the engine or gdtoolkit. Shader includes can be partial programs.
+Scenes (`.tscn`), resources (`.tres`), `.uid` metadata and the generated
+`.godot/` cache are outside Godot source review. Scripts under `addons/`
+follow the usual file selection rules.
+
+To opt into [gdlint](https://github.com/Scony/godot-gdscript-toolkit/wiki/3.-Linter),
+install gdtoolkit 4.x and put `gdlintrc` or `.gdlintrc` in the project or
+a subdirectory. Run `gdlint -d` to generate a starting config. A
+`project.godot` file alone leaves linting off. Run `drep doctor` to see
+the counts and tool status. Drep runs gdlint from the nearest configured
+ancestor, preferring `venv/bin/gdlint` and `.venv/bin/gdlint` over PATH.
+Use trusted configs and tools. Lint findings block. A missing configured
+executable or incomplete diagnostics (including a syntax error that
+gdtoolkit cannot parse) leave the check unanalyzed with exit 2. Only
+GDScript goes to gdlint. It provides no evidence of engine compilation.
 
 Scala and Groovy have no deterministic tool. scalafmt, scalafix and CodeNarc are
 all build-plugin-first, with no standalone CLI drep can invoke the way it invokes

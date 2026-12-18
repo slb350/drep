@@ -8,8 +8,8 @@
 
 use drep::analysis::findings::Severity;
 use drep::languages::definitions::{
-    CPPCHECK, CREDO, DOTNET_FORMAT, GO_VET, GOFMT, HADOLINT, PHPCS, RUBOCOP, RUFF, SHELLCHECK,
-    SQLFLUFF, SWIFTLINT, TFLINT,
+    CPPCHECK, CREDO, DOTNET_FORMAT, GDLINT, GO_VET, GOFMT, HADOLINT, PHPCS, RUBOCOP, RUFF,
+    SHELLCHECK, SQLFLUFF, SWIFTLINT, TFLINT,
 };
 use drep::languages::runner::parse_output;
 use drep::languages::spec::{DiagnosticsStream, ToolSpec};
@@ -185,6 +185,13 @@ const HADOLINT_SARIF: &str = r#"{"runs":[{"results":[
 {"level":"warning","locations":[{"physicalLocation":{"artifactLocation":{"uri":"Dockerfile"},"region":{"startColumn":1,"startLine":1,"sourceLanguage":"dockerfile"}}}],
 "message":{"text":"Using latest is prone to errors if the image will ever update. Pin the version explicitly to a release tag"},"ruleId":"DL3007"}]}]}"#;
 
+/// Captured from gdtoolkit 4.8.0 and 4.3.4, default text mode.
+const GDLINT_STDERR: &str = r#"test.gd:2: Error: Function name "badName" is not valid (function-name)
+test.gd:2: Error: Function argument name "myArg" is not valid (function-argument-name)
+test.gd:2: Error: unused function argument 'myArg' (unused-argument)
+Failure: 3 problems found
+"#;
+
 /// One row of the per-tool table below: the shipped spec, the output
 /// captured from the real tool, the number of findings that output must
 /// produce, and the finding the first one must be. The count is asserted as
@@ -210,6 +217,16 @@ struct RealOutputCase {
 #[test]
 fn every_registered_tool_parses_its_real_output() {
     let cases: &[RealOutputCase] = &[
+        RealOutputCase {
+            spec: &GDLINT,
+            output: GDLINT_STDERR,
+            findings: 3,
+            file: "test.gd",
+            line: 2,
+            column: None,
+            kind: "function-name",
+            severity: Severity::Error,
+        },
         RealOutputCase {
             spec: &SHELLCHECK,
             output: SHELLCHECK_JSON,
@@ -339,6 +356,7 @@ fn every_registered_tool_parses_its_real_output() {
 #[test]
 fn every_registered_tool_reads_its_own_clean_run() {
     let cases: &[(&ToolSpec, &str)] = &[
+        (&GDLINT, ""),
         (&SHELLCHECK, "[]"),
         (&RUBOCOP, r#"{"files":[]}"#),
         (&PHPCS, r#"{"totals":{"errors":0},"files":{}}"#),
@@ -362,8 +380,8 @@ fn every_registered_tool_reads_its_own_clean_run() {
     }
 }
 
-/// Exactly two shipped tools write their diagnostics to stderr, and both are
-/// verified: `go vet` streams there by design, and cppcheck writes its whole
+/// gdlint writes its text diagnostics and summary to stderr. Also verified,
+/// `go vet` streams there by design, and cppcheck writes its whole
 /// SARIF document there while leaving stdout all but empty (22 bytes on the
 /// capture above).
 ///
@@ -385,7 +403,7 @@ fn only_the_verified_tools_read_stderr() {
 
     assert_eq!(
         stderr_tools,
-        vec!["cppcheck", "cppcheck", "go vet"],
+        vec!["cppcheck", "cppcheck", "gdlint", "go vet"],
         "cppcheck is listed twice because C and C++ share the one spec"
     );
 }
