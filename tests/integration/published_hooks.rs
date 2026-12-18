@@ -16,6 +16,13 @@ fn hooks_yaml() -> String {
     common::without_comments(".pre-commit-hooks.yaml")
 }
 
+fn hook_block<'a>(yaml: &'a str, id: &str) -> &'a str {
+    let (_, tail) = yaml
+        .split_once(&format!("- id: {id}\n"))
+        .unwrap_or_else(|| panic!("missing {id}"));
+    tail.split("\n- id:").next().unwrap()
+}
+
 /// Published hooks build this repository's Rust binary.
 #[test]
 fn published_hooks_build_the_rust_binary() {
@@ -60,14 +67,11 @@ fn the_markdown_hook_blocks_only_on_error_severity() {
 #[test]
 fn the_published_pre_push_hook_uses_pre_commit_refs_not_filenames() {
     let yaml = hooks_yaml();
-    let start = yaml
-        .find("- id: drep-check-push\n")
-        .expect("published hooks must declare drep-check-push");
-    let block = &yaml[start..];
-    let end = block[1..]
-        .find("\n- id:")
-        .map_or(block.len(), |offset| offset + 1);
-    let block = &block[..end];
+    let block = hook_block(&yaml, "drep-check-push");
+    // A path on a non-HEAD tip may not exist locally. Skip filename
+    // classification entirely and always let the adapter resolve the refs.
+    assert!(block.contains("always_run: true"));
+    assert!(block.contains("files: '^$'"));
 
     assert!(
         block.contains("entry: drep check --push-gate --pre-commit-push"),
@@ -88,72 +92,49 @@ fn the_repository_pre_push_hook_uses_the_push_gate_and_ref_adapter() {
     );
 }
 
-/// Every published code-check hook must trigger on every registered language.
-///
-/// The registry grew by thirteen ecosystems in 3.0.0; pinning the `types_or`
-/// tag list against `languages::all_languages` prevents a newly added language
-/// from being silently skipped by pre-commit consumers.
+/// identify has no shader tag. Exercise the actual shared pre-commit regex
+/// against every registry claim, including the names that lack extensions.
 #[test]
 fn published_check_hooks_cover_every_registered_language() {
     let yaml = hooks_yaml();
-    let expected_tags: Vec<&str> = drep::languages::all_languages()
-        .iter()
-        .flat_map(|language| match language.name {
-            "python" => &["python"][..],
-            "javascript" => &["javascript", "jsx"][..],
-            "typescript" => &["ts", "tsx"][..],
-            "vue" => &["vue"][..],
-            "svelte" => &["svelte"][..],
-            "go" => &["go"][..],
-            "rust" => &["rust"][..],
-            "java" => &["java"][..],
-            "kotlin" => &["kotlin"][..],
-            "scala" => &["scala"][..],
-            "groovy" => &["groovy"][..],
-            "shell" => &["shell"][..],
-            "swift" => &["swift"][..],
-            "c" => &["c"][..],
-            "cpp" => &["c++"][..],
-            "csharp" => &["c#"][..],
-            "ruby" => &["ruby"][..],
-            "php" => &["php"][..],
-            "terraform" => &["terraform"][..],
-            "elixir" => &["elixir"][..],
-            "sql" => &["sql"][..],
-            "docker" => &["dockerfile"][..],
-            "lua" => &["lua"][..],
-            other => panic!("map registered language `{other}` to its pre-commit identify tag(s)"),
-        })
-        .copied()
-        .collect();
-
-    for hook_id in ["drep-check", "drep-check-push", "drep-check-all"] {
-        let marker = format!("- id: {hook_id}\n");
-        let start = yaml
-            .find(&marker)
-            .unwrap_or_else(|| panic!("published hooks must declare {hook_id}"));
-        let block = &yaml[start..];
-        let end = block[1..]
-            .find("\n- id:")
-            .map_or(block.len(), |offset| offset + 1);
-        let block = &block[..end];
-        let raw_list = block
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("types_or:"))
-            .unwrap_or_else(|| panic!("{hook_id} must declare types_or: {block}"))
-            .trim();
-        let inner = raw_list
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .unwrap_or_else(|| panic!("{hook_id} types_or must be a YAML flow list: {raw_list}"));
-        let declared: Vec<&str> = inner
-            .split(',')
-            .map(|item| item.trim().trim_matches('"').trim_matches('\''))
-            .filter(|item| !item.is_empty())
-            .collect();
-        assert_eq!(
-            declared, expected_tags,
-            "{hook_id} types_or drifted from registered languages"
-        );
+    let staged = hook_block(&yaml, "drep-check");
+    let all = hook_block(&yaml, "drep-check-all");
+    assert!(all.contains("files: *sources"));
+    for block in [staged, all] {
+        assert!(!block.contains("types_or:") && !block.contains("types:"));
+        assert!(block.contains("pass_filenames: false"));
+    }
+    let pattern = staged
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("files: &sources '"))
+        .unwrap()
+        .strip_suffix('\'')
+        .unwrap();
+    let filter = regex::Regex::new(pattern).unwrap();
+    for lang in drep::languages::all_languages() {
+        for ext in lang.extensions {
+            for path in [
+                format!("src/file{ext}"),
+                format!("A{} ", ext.to_uppercase()),
+            ] {
+                assert!(filter.is_match(&path), "{path}");
+            }
+        }
+        for name in lang.filenames {
+            assert!(filter.is_match(&format!("src/{name}")), "{name}");
+        }
+        for stem in lang.filename_prefixes {
+            assert!(filter.is_match(&format!("{stem}.dev")), "{stem}");
+        }
+    }
+    for path in [
+        "notes.md",
+        "file.gd.uid",
+        "file.gdshader.uid",
+        "game.tscn",
+        "x.tres",
+        "project.godot",
+    ] {
+        assert!(!filter.is_match(path), "{path}");
     }
 }

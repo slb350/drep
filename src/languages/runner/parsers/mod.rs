@@ -26,6 +26,7 @@ use crate::languages::spec::{OutputFormat, ToolSpec};
 
 mod cargo;
 mod credo;
+mod gdlint;
 mod json;
 mod lines;
 mod phpcs;
@@ -50,6 +51,7 @@ pub fn parse_output(
     root_name: &str,
 ) -> Result<Vec<Finding>, ToolOutputError> {
     match spec.output_format {
+        OutputFormat::Gdlint => gdlint::parse(output),
         OutputFormat::Lines => Ok(lines::parse_lines(spec, output)),
         OutputFormat::Json => json::parse_json(spec, output, root_name),
         OutputFormat::Position => Ok(position::parse_positions(spec, output)),

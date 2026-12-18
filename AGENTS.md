@@ -970,6 +970,16 @@ comes back.
   hand the remaining findings to the user instead of bypassing the limit.
   Review-cycle state lives under the current worktree's Git directory, never
   in the content-addressed response cache.
+- **Godot scripts and shaders are distinct review languages.** See
+  [the language registry](src/languages/definitions/godot.rs). Keep the
+  engine cache out of named, Git and walked Godot inputs. Only the two
+  gdlint config names opt scripts into linting. Test mixed lint and parse
+  failures before changing the diagnostic stream or format.
+- **Keep the published source filter aligned with the registry.** Shaders
+  lack an identify tag. Pre-commit also drops paths missing on disk before
+  filtering, so the push adapter needs `always_run` for non-HEAD tips.
+  Validate manifest changes with `pre-commit validate-manifest` and exercise
+  the filters through pre-commit's Python regex engine as well as Rust tests.
 - **The published pre-commit pre-push hook resolves refs, not filenames.**
   `--pre-commit-push` reads pre-commit's FROM/TO environment and hands the
   exact range to `hunks_between`; `pass_filenames: false` is load-bearing,

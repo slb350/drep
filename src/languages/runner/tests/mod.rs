@@ -7,6 +7,7 @@
 
 mod parsers_cargo;
 mod parsers_credo;
+mod parsers_gdlint;
 mod parsers_json;
 mod parsers_ktlint;
 mod parsers_lines;

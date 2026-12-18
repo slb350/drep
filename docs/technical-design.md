@@ -42,7 +42,7 @@ source, `files::is_markdown` is markdown, and nothing satisfies both.
 | `cli/init/` | `drep.toml` and native git hooks; `presets`, `config_file`, `hooks` |
 | `cli/render.rs` | the finding line and the "could not be analyzed" block, shared |
 | `languages/spec.rs` | `ToolSpec`, `LanguageSupport`, the registry |
-| `languages/definitions.rs` | the language table: extensions, tools, conventions |
+| `languages/definitions/` | the language table: extensions, tools, conventions |
 | `languages/runner/` | tool resolution, execution, and the output parsers |
 | `files/` | file-class predicates, the walk, and CLI path expansion |
 | `diff/` | `--staged` and `--diff <ref>`, by shelling out to git |
@@ -70,9 +70,13 @@ source, `files::is_markdown` is markdown, and nothing satisfies both.
 
 `languages/` is the only place a language is named. A `LanguageSupport` carries
 its extensions, its deterministic tools and the conventions its prompt names;
-`registry::detect(path)` answers "which language" everywhere. There is no
-`if python` branch in the tree, so adding a language is an entry in
-`definitions.rs`.
+`languages::detect(path)` answers "which language" everywhere. Register a
+family under `definitions/` and include its paths in the published hook filter.
+The Godot family separates GDScript from shader code and excludes engine
+cache paths even for Git hunks and named files that bypass the walker.
+The gdlint parser reads stderr because gdtoolkit 4.8 text output includes
+parse failures there. Its GitLab JSON can omit those failures from a batch
+that also contains ordinary lint findings.
 
 **Deterministic** findings come from the project's own tools and always gate.
 Three rules govern them:

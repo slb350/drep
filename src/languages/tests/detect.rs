@@ -4,6 +4,40 @@ use crate::languages::{detect, group_by_language};
 use std::path::Path;
 
 #[test]
+fn godot_sources_are_distinct_from_generated_files_and_assets() {
+    for (path, name) in [
+        ("addons/my tool.GD ", "gdscript"),
+        ("game.gd/hero.gd", "gdscript"),
+        ("glow.gdshader", "godot_shader"),
+        ("inc/lighting.GDSHADERINC", "godot_shader"),
+    ] {
+        assert_eq!(detect(Path::new(path)).map(|lang| lang.name), Some(name));
+    }
+    for path in [
+        "project.godot",
+        "map.tscn",
+        "item.tres",
+        "run.gd.uid",
+        "glow.gdshader.uid",
+        ".godot/cache.gd",
+        "game/.GODOT/imported/cache.gdshader",
+        ".godot/inc.gdshaderinc",
+    ] {
+        assert!(detect(Path::new(path)).is_none(), "{path}");
+    }
+    assert_eq!(detect(Path::new(".godot/tools.py")).unwrap().name, "python");
+    assert!(crate::files::is_ignored_dir(".godot"));
+    assert!(crate::languages::same_language(
+        Path::new("a.gdshader"),
+        Path::new("b.gdshaderinc")
+    ));
+    assert!(!crate::languages::same_language(
+        Path::new("a.gd"),
+        Path::new("b.gdshader")
+    ));
+}
+
+#[test]
 fn detect_python() {
     assert_eq!(detect(Path::new("foo.py")).map(|l| l.name), Some("python"));
 }

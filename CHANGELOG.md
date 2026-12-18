@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- GDScript (`.gd`) and Godot Shader (`.gdshader`, `.gdshaderinc`) now receive
+  separate Godot 4.x semantic reviews and appear in `drep doctor`. Upgrading
+  brings these previously skipped files into the configured provider's review
+  scope. Only `gdlintrc` or `.gdlintrc` enables deterministic gdlint checks.
+- The pre-commit manifest selects source paths directly for staged and full
+  checks, including shaders without an identify tag. The push hook always
+  invokes the ref adapter, including for files present only on the pushed tip.
+
 ## [3.1.13] - 2026-12-16
 
 ### Security

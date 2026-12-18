@@ -11,8 +11,9 @@
 # the consumer has to install drep themselves first and the hook simply fails
 # if they have not.
 #
-# types_or covers every language the registry knows: with `types: [python]`
-# these hooks never fired in a Go or TypeScript repo.
+# identify has no tag for Godot shaders. Share a path filter covering the
+# registry, including its padding tolerance. The push adapter always reads
+# refs because pre-commit drops paths absent from the current checkout.
 
 - id: drep-check
   name: drep code quality check
@@ -20,7 +21,7 @@
   entry: drep check --staged
   language: rust
   pass_filenames: false
-  types_or: [python, javascript, jsx, ts, tsx, vue, svelte, go, rust, java, kotlin, scala, groovy, shell, swift, c, c++, "c#", ruby, php, terraform, elixir, sql, dockerfile, lua]
+  files: &sources '(?i)(?:\.[\x00-\x20\x7f]*(?:py|js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|go|rs|java|kt|kts|scala|sc|groovy|gradle|sh|bash|swift|c|h|cpp|hpp|cc|hh|cxx|hxx|cs|rb|rake|gemspec|php|tf|tfvars|ex|exs|sql|dockerfile|lua|gd|gdshader|gdshaderinc)|(?:^|/)[\x00-\x20\x7f]*(?:Gemfile|Rakefile|(?:Dockerfile|Containerfile)(?:\.[^/]+)?))[\x00-\x20\x7f]*$'
 
 - id: drep-check-push
   name: drep code quality check (pre-push)
@@ -32,7 +33,9 @@
   # code around a small fix.
   pass_filenames: false
   stages: [pre-push]
-  types_or: [python, javascript, jsx, ts, tsx, vue, svelte, go, rust, java, kotlin, scala, groovy, shell, swift, c, c++, "c#", ruby, php, terraform, elixir, sql, dockerfile, lua]
+  # No path classification needed. Only refs determine this hook's scope.
+  files: '^$'
+  always_run: true
 
 - id: drep-check-all
   name: drep full check
@@ -40,7 +43,7 @@
   entry: drep check
   language: rust
   pass_filenames: false
-  types_or: [python, javascript, jsx, ts, tsx, vue, svelte, go, rust, java, kotlin, scala, groovy, shell, swift, c, c++, "c#", ruby, php, terraform, elixir, sql, dockerfile, lua]
+  files: *sources
 
 # `--fail-on error`, not `--strict`. Severity here answers one question: does
 # the finding change how the document renders? An unclosed fence does - the
