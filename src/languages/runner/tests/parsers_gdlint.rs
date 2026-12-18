@@ -4,7 +4,7 @@ use std::fs;
 use std::path::Path;
 
 use crate::languages::detect;
-use crate::languages::runner::{ToolStatus, parse_output, resolve_tool_in, run_tool, tool_status};
+use crate::languages::runner::{ToolStatus, parse_output, resolve_tool_in, tool_status};
 use crate::languages::spec::ToolSpec;
 use crate::test_support::write_executable;
 
@@ -59,8 +59,11 @@ fn gdlint_requires_explicit_configuration_and_prefers_local_tools() {
     }
 }
 
+#[cfg(unix)]
 #[tokio::test]
 async fn gdlint_reads_stderr_and_keeps_rule_file_and_line() {
+    use crate::languages::runner::run_tool;
+
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     fs::write(root.join(".gdlintrc"), "{}").unwrap();
