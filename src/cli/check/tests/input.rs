@@ -81,7 +81,7 @@ async fn pre_commit_push_refs_resolve_to_diff_hunks() {
     git_commit(dir.path(), "tip", &["app.py"]);
     let tip = git_output(dir.path(), &["rev-parse", "HEAD"]);
     let context = PreCommitPush::Range {
-        from: base,
+        from: "HEAD~1".to_owned(),
         to: tip,
     };
 
@@ -89,6 +89,7 @@ async fn pre_commit_push_refs_resolve_to_diff_hunks() {
         .await
         .expect("pre-commit push range resolves");
 
+    assert_eq!(work.review_base, Some(base));
     assert_eq!(work.by_file.len(), 1);
     assert_eq!(work.by_file[0][0].file_path, PathBuf::from("app.py"));
     assert!(
@@ -111,6 +112,7 @@ async fn pre_commit_new_root_branch_resolves_all_files() {
     let work = resolve_pre_commit(dir.path(), &PreCommitPush::AllFiles, true)
         .await
         .expect("all-files push resolves");
+    assert_eq!(work.review_base, None);
 
     assert_eq!(work.by_file.len(), 1);
     assert!(
@@ -314,6 +316,25 @@ async fn non_utf8_file_lands_in_failures_as_unreadable() {
         matches!(reason, FailureReason::Unreadable(_)),
         "expected Unreadable, got {reason:?}"
     );
+}
+
+#[tokio::test]
+async fn resolving_a_base_in_an_unborn_repo_preserves_staged_guidance() {
+    let dir = tempfile::tempdir().unwrap();
+    crate::test_support::git_init(dir.path());
+    let mut args = diff_args("HEAD");
+    for tip in [None, Some("HEAD")] {
+        args.tip = tip.map(str::to_owned);
+        let error = resolve(&args, dir.path(), false)
+            .await
+            .err()
+            .expect("unborn HEAD");
+        assert_eq!(
+            error.to_string().contains("use --staged"),
+            tip.is_none(),
+            "{error}"
+        );
+    }
 }
 
 /// Criterion 7: `--diff <ref>` against a ref that does not exist returns

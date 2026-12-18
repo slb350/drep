@@ -374,17 +374,21 @@ pub(crate) async fn branch_work(
     git_ref: &str,
     tip: Option<&str>,
     wanted: fn(&Path) -> bool,
-) -> Result<(Vec<Hunk>, Uncommitted), GitError> {
-    let commit = tip.unwrap_or("HEAD");
-    let (hunks, view_and_diverging) =
-        tokio::join!(since_hunks(root, git_ref, tip, wanted), async {
-            let view = WorkingView::of(root).await?;
-            let diverging = diverging_from_with(root, &view, commit).await?;
-            Ok::<_, GitError>((view.prefix, diverging))
-        });
-    let hunks = hunks?;
-    let (prefix, diverging) = view_and_diverging?;
-    Ok((hunks_from(hunks, &prefix), diverging))
+) -> Result<(String, Vec<Hunk>, Uncommitted), GitError> {
+    refuse_flag_like(git_ref)?;
+    let range = async {
+        let base = git::range_base(root, git_ref, tip).await?;
+        let hunks = since_hunks(root, &base, tip, wanted).await?;
+        Ok::<_, GitError>((base, hunks))
+    };
+    let (range, working) = tokio::join!(range, async {
+        let view = WorkingView::of(root).await?;
+        let diverging = diverging_from_with(root, &view, tip.unwrap_or("HEAD")).await?;
+        Ok::<_, GitError>((view.prefix, diverging))
+    });
+    let (base, hunks) = range?;
+    let (prefix, diverging) = working?;
+    Ok((base, hunks_from(hunks, &prefix), diverging))
 }
 
 /// `git diff <ref>...<HEAD|empty-tree>` in whichever output mode is wanted.
@@ -426,18 +430,8 @@ async fn since_diff(
     let ref_b = tip.unwrap_or("HEAD");
     let spec = format!("{git_ref}...{ref_b}");
     let selection = [&[mode][..], moves.flags(), &[&spec]].concat();
-    match git_diff(root, &selection, GitEnv::Scrubbed).await {
-        Ok(diff) => Ok(diff),
-        Err(GitError::NonZero { .. }) if tip.is_none() && !has_head(root).await => {
-            Err(GitError::NonZero {
-                code: None,
-                stderr: "this repository has no commits yet, so there is nothing to \
-                         diff against; use --staged before the first commit"
-                    .to_owned(),
-            })
-        }
-        Err(err) => Err(err),
-    }
+    let result = git_diff(root, &selection, GitEnv::Scrubbed).await;
+    git::range_result(root, tip, result).await
 }
 
 /// Refuse a ref that git would parse as an option.

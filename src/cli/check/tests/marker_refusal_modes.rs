@@ -188,7 +188,7 @@ async fn every_file_in_a_refused_work_set_is_reported_unanalyzed() {
 #[tokio::test]
 async fn a_refused_run_claims_no_review_round_and_resets_no_cycle() {
     let (dir, server, site) = repo(&[MARKER]).await;
-    let budget = Budget::for_repo(dir.path(), 3).await.expect("budget");
+    let budget = Budget::for_repo(dir.path(), None, 3).await.expect("budget");
     for _ in 0..2 {
         let Claim::Reserved(claim) = budget.claim().expect("claim") else {
             panic!("a round must be available");

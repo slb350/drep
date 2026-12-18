@@ -108,10 +108,7 @@ fn write_review_activity<W: Write>(out: &mut W, activity: Option<&ReviewActivity
         }
         Some(ReviewActivity::Reset) => {
             writeln!(out)?;
-            writeln!(
-                out,
-                "Fresh LLM review was clean; review-round counter reset."
-            )?;
+            writeln!(out, "No blocking findings. Review-round counter reset.")?;
         }
         Some(ReviewActivity::Unlimited) => {
             writeln!(out)?;

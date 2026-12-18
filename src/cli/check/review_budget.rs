@@ -44,7 +44,7 @@ pub(super) struct Reservation {
 }
 
 impl Budget {
-    pub(super) async fn for_repo(root: &Path, limit: u32) -> Result<Self> {
+    pub(super) async fn for_repo(root: &Path, base: Option<&str>, limit: u32) -> Result<Self> {
         let (git_dir, identity) = tokio::try_join!(
             async {
                 crate::diff::git_path(root, &["rev-parse", "--git-dir"])
@@ -58,11 +58,17 @@ impl Budget {
             }
         )?;
         let identity = identity.unwrap_or_else(|| "detached-head".to_owned());
+        // Keep the branch-only identity for inputs without a diff base.
+        // A ref cannot contain NUL, so no branch can alias a range.
+        let identity = match base {
+            Some(oid) => format!("{identity}\0{oid}"),
+            None => identity,
+        };
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .context("system clock is before the Unix epoch")?
             .as_secs();
-        Ok(Self::at(&git_dir.join("drep"), identity.trim(), limit, now))
+        Ok(Self::at(&git_dir.join("drep"), &identity, limit, now))
     }
 
     pub(super) fn at(root: &Path, identity: &str, limit: u32, now: u64) -> Self {
@@ -266,7 +272,9 @@ pub(super) fn is_authoritative(args: &super::CheckArgs) -> bool {
 }
 
 pub(super) fn is_completion_scope(args: &super::CheckArgs) -> bool {
-    args.diff.is_some() || args.pre_commit_push || (args.push_gate && args.paths.is_empty())
+    args.diff.is_some()
+        || args.pre_commit_push
+        || (args.push_gate && !args.staged && args.paths.is_empty())
 }
 
 impl Reservation {

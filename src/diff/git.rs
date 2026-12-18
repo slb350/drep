@@ -57,6 +57,45 @@ pub(crate) async fn run_git(root: &Path, args: &[&str]) -> Result<String, GitErr
     spawn_git(root, args, GitEnv::Scrubbed).await
 }
 
+/// Pin symbolic names to the same commit for hunk selection and review accounting.
+pub(super) async fn range_base(
+    root: &Path,
+    base: &str,
+    tip: Option<&str>,
+) -> Result<String, GitError> {
+    let result = run_git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{base}^{{commit}}"),
+        ],
+    )
+    .await;
+    range_result(root, tip, result).await
+}
+
+/// Base resolution and the diff itself can both fail before the first commit.
+/// An explicit tip does not require a checked-out HEAD.
+pub(super) async fn range_result(
+    root: &Path,
+    tip: Option<&str>,
+    result: Result<String, GitError>,
+) -> Result<String, GitError> {
+    match result {
+        Err(GitError::NonZero { .. }) if tip.is_none() && !super::has_head(root).await => {
+            Err(GitError::NonZero {
+                code: None,
+                stderr: "this repository has no commits yet, so there is nothing to \
+                         diff against; use --staged before the first commit"
+                    .to_owned(),
+            })
+        }
+        other => other,
+    }
+}
+
 /// How a spawned git sees the environment drep inherited.
 #[derive(Clone, Copy)]
 pub(super) enum GitEnv<'a> {
