@@ -1,10 +1,4 @@
-# Hooks published for other repositories to consume:
-#
-#   repos:
-#     - repo: https://github.com/slb350/drep
-#       rev: v3.1.9
-#       hooks:
-#         - id: drep-check-push
+# See README.md under "Set up a repository" for the current pre-commit pin.
 #
 # `language: rust` so pre-commit builds the binary from this repository
 # (`cargo install --path .`) into its own environment. With `language: system`
