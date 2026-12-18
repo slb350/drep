@@ -104,7 +104,7 @@ To adopt drep through [pre-commit](https://pre-commit.com) instead:
 ```yaml
 repos:
   - repo: https://github.com/slb350/drep
-    rev: v3.1.14
+    rev: v3.2.0
     hooks:
       - id: drep-check-push   # pre-push: what the push touches
       # - id: drep-check      # pre-commit: staged files
@@ -222,8 +222,8 @@ wins where both could match, so `Dockerfile.ts` is TypeScript. Docker's names
 also claim their dotted variants (`Dockerfile.dev`, `Containerfile.prod`),
 the per-environment family multi-image layouts produce.
 
-Godot support is available in source builds after v3.1.13. A pre-commit
-`rev` pinned to v3.1.13 still builds the older binary. The source manifest
+Godot support starts in v3.2.0. Pin pre-commit to v3.2.0 or later for
+GDScript and Godot Shader coverage. The manifest
 uses a path filter for staged and full checks. Its push hook always invokes
 the ref adapter so a file absent from the checkout can still be reviewed.
 The push hook runs even when pre-commit file filters match nothing. Use

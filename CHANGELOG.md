@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.0] - 2026-12-17
+
 ### Added
 
 - GDScript (`.gd`) and Godot Shader (`.gdshader`, `.gdshaderinc`) now receive
@@ -1920,7 +1922,8 @@ LLM for review, and gates commits and pushes on the result. That is all it does.
 - Python, JavaScript, TypeScript, Go and Rust are all first-class. Adding a
   language is an entry in one table.
 
-[Unreleased]: https://github.com/slb350/drep/compare/v3.1.14...HEAD
+[Unreleased]: https://github.com/slb350/drep/compare/v3.2.0...HEAD
+[3.2.0]: https://github.com/slb350/drep/compare/v3.1.14...v3.2.0
 [3.1.14]: https://github.com/slb350/drep/compare/v3.1.13...v3.1.14
 [3.1.13]: https://github.com/slb350/drep/compare/v3.1.12...v3.1.13
 [3.1.12]: https://github.com/slb350/drep/compare/v3.1.11...v3.1.12
