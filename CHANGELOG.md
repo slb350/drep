@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- Pin the CI tool installer to taiki-e/install-action v2.90.19 in the Rust and weekly mutation workflows.
+- Update the pinned CI tool installer from taiki-e/install-action v2.90.12 to v2.90.19 in the Rust and weekly mutation workflows.
 
 ## [3.1.13] - 2026-12-16
 
