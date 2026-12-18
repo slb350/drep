@@ -57,26 +57,30 @@ pub(crate) async fn run_git(root: &Path, args: &[&str]) -> Result<String, GitErr
     spawn_git(root, args, GitEnv::Scrubbed).await
 }
 
-/// Pin symbolic names to the same commit for hunk selection and review accounting.
-pub(super) async fn range_base(
-    root: &Path,
-    base: &str,
-    tip: Option<&str>,
-) -> Result<String, GitError> {
-    let result = run_git(
+/// Resolve the commit once before comparing hunks and working-tree content.
+pub(super) async fn range_commit(root: &Path, name: &str) -> Result<String, GitError> {
+    // A :/ search already selects a commit. Everything following the slash
+    // belongs to the pattern, including an appended peeling suffix.
+    let revision = if name.starts_with(":/") {
+        name
+    } else {
+        &format!("{name}^{{commit}}")
+    };
+    run_git(
         root,
-        &[
-            "rev-parse",
-            "--verify",
-            "--end-of-options",
-            &format!("{base}^{{commit}}"),
-        ],
+        &["rev-parse", "--verify", "--end-of-options", revision],
     )
-    .await;
-    range_result(root, tip, result).await
+    .await
+    .map_err(|error| match error {
+        GitError::NonZero { code, stderr } => GitError::NonZero {
+            code,
+            stderr: format!("could not resolve {name:?}: {stderr}"),
+        },
+        other => other,
+    })
 }
 
-/// Base resolution and the diff itself can both fail before the first commit.
+/// Tip resolution and the diff itself can both fail before the first commit.
 /// An explicit tip does not require a checked-out HEAD.
 pub(super) async fn range_result(
     root: &Path,
@@ -87,7 +91,7 @@ pub(super) async fn range_result(
         Err(GitError::NonZero { .. }) if tip.is_none() && !super::has_head(root).await => {
             Err(GitError::NonZero {
                 code: None,
-                stderr: "this repository has no commits yet, so there is nothing to \
+                stderr: "the current branch has no commits yet, so there is nothing to \
                          diff against; use --staged before the first commit"
                     .to_owned(),
             })

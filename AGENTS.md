@@ -972,7 +972,10 @@ comes back.
   process may commit or refund it, so a stale owner cannot alter a successor's
   slot. For `--diff` and pre-commit ranges, resolve the base once to a
   commit and use it for both the diff and the budget. Never key on the tip
-  or the spelling of the ref. Inputs without a base keep the branch identity.
+  or the spelling of the ref. Pin the tip once for hunk selection and the
+  working-tree comparison. Git's :/ message search consumes the rest of its
+  argument, so never append a peeling suffix to that selector.
+  Inputs without a base keep the branch identity.
   Commit a slot only for fresh findings that block under `--fail-on` after
   compile-claim suppression and acknowledgements, even on a mixed failure.
   Advisory findings and pure failures refund it.

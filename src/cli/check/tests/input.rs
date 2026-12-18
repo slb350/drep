@@ -337,6 +337,40 @@ async fn resolving_a_base_in_an_unborn_repo_preserves_staged_guidance() {
     }
 }
 
+#[tokio::test]
+async fn range_message_selectors_name_the_commits_for_both_checks() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    init_repo_with_commit(root);
+    let base = git_output(root, &["rev-parse", "HEAD"]);
+    let file = root.join("app.py");
+    std::fs::write(&file, "x = 1\n").unwrap();
+    git_commit(root, "review tip", &["app.py"]);
+    std::fs::write(&file, "x = 2\n").unwrap();
+    git_commit(root, "later change", &["app.py"]);
+
+    let mut args = diff_args(":/^init");
+    args.tip = Some(":/^review tip".to_owned());
+    let work = resolve(&args, root, false).await.unwrap();
+    assert_eq!(work.review_base, Some(base));
+    assert_eq!(work.by_file.len(), 1);
+    assert!(work.uncommitted.contains(std::path::Path::new("app.py")));
+}
+
+#[tokio::test]
+async fn unborn_orphan_branch_does_not_hide_an_unknown_base() {
+    let dir = tempfile::tempdir().unwrap();
+    init_repo_with_commit(dir.path());
+    git_output(dir.path(), &["checkout", "--orphan", "fresh"]);
+    let error = resolve(&diff_args("missing-base"), dir.path(), false)
+        .await
+        .err()
+        .expect("unknown base")
+        .to_string();
+    assert!(error.contains("missing-base"), "{error}");
+    assert!(!error.contains("use --staged"), "{error}");
+}
+
 /// Criterion 7: `--diff <ref>` against a ref that does not exist returns
 /// `Err`, not an empty clean run.
 ///
