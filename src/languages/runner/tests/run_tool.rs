@@ -208,15 +208,20 @@ async fn a_whole_project_tool_is_invoked_without_file_arguments() {
     );
 }
 
-/// A file whose name begins with `-` is passed as a path, not an option.
+/// A file whose name begins with `-` or `@` is passed as a path, not as an
+/// instruction to the tool.
 ///
 /// A repository can legitimately contain `--fix`, and every checker drep runs
-/// would read that as a flag. The guard is a `./` prefix rather than a `--`
-/// separator, because `--` is not universally accepted across
-/// ruff/eslint/tsc/gofmt/go vet/clippy while `./` is unambiguous to any
-/// argument parser.
+/// would read that as a flag. A leading `@` names an argument file to
+/// checkstyle (picocli) and ktlint (Clikt), which both expand it by default:
+/// handed `@Evil.java`, checkstyle 14.5.0 read `Evil.java`'s comment
+/// `-x Real -x @` as options and exited 0 having checked only that file.
+/// The guard is a `./` prefix rather than a `--` separator, because `--` is
+/// not universally accepted across the registered tools while `./` is
+/// unambiguous to any argument parser. A name that merely contains either
+/// character elsewhere reaches the tool unchanged.
 #[tokio::test]
-async fn a_filename_that_looks_like_a_flag_is_passed_as_a_path() {
+async fn a_filename_a_tool_would_read_as_an_instruction_is_passed_as_a_path() {
     let dir = tempfile::tempdir().expect("tempdir");
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).expect("mkdir bin");
@@ -240,16 +245,14 @@ async fn a_filename_that_looks_like_a_flag_is_passed_as_a_path() {
         ..ToolSpec::default()
     };
 
-    let _ = run_tool(&spec, dir.path(), &["--fix".to_owned()]).await;
+    let files = ["--fix", "@Evil.java", "a@b.py", "a-b.py", "x.py"].map(str::to_owned);
+    let _ = run_tool(&spec, dir.path(), &files).await;
 
     let argv = std::fs::read_to_string(dir.path().join("argv.txt")).unwrap_or_default();
-    assert!(
-        argv.lines().any(|a| a == "./--fix"),
-        "a dash-leading filename must reach the tool as `./--fix`, got: {argv:?}"
-    );
-    assert!(
-        !argv.lines().any(|a| a == "--fix"),
-        "it must not reach the tool as a bare option: {argv:?}"
+    assert_eq!(
+        argv.lines().collect::<Vec<_>>(),
+        ["./--fix", "./@Evil.java", "a@b.py", "a-b.py", "x.py"],
+        "only a leading `-` or `@` is guarded, by a `./` prefix"
     );
 }
 

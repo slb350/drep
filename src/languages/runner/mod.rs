@@ -514,10 +514,10 @@ pub(super) async fn run_bounded(
 
 /// The files a [`ToolArguments::Files`] tool is handed.
 ///
-/// A repository can contain a file whose name begins with `-`, and every checker here would read `--fix` as an option rather than a path. `--` is the conventional guard but is not universally supported across ruff/eslint/tsc/gofmt/go vet/clippy, whereas a `./` prefix is unambiguous to any argument parser and leaves ordinary paths untouched. A Go package directory already carries one.
+/// A repository can contain a file whose name begins with `-`, and every checker here would read `--fix` as an option rather than a path. A leading `@` is the same hazard by another route: checkstyle (picocli) and ktlint (Clikt) expand `@name` into the contents of `name` by default, so a committed `@Evil.java` beside an `Evil.java` holding `-x Real -x @` excluded every other file in the batch and the tool exited clean. `--` is the conventional guard but is not universally supported across the registered tools, whereas a `./` prefix is unambiguous to any argument parser and leaves ordinary paths untouched. A Go package directory already carries one.
 fn file_arguments(files: &[String]) -> impl Iterator<Item = String> + '_ {
     files.iter().map(|f| {
-        if f.starts_with('-') {
+        if f.starts_with(['-', '@']) {
             format!("./{f}")
         } else {
             f.clone()

@@ -802,6 +802,15 @@ comes back.
   justification for a case truncation does not cover. Repeated gated runs
   showed different files failing each time, and each analyzed cleanly when
   asked again. The empty-vs-non-empty split was verified the same way.
+- **A file argument a tool could read as an instruction gets a `./` prefix.**
+  The file names handed to a `ToolArguments::Files` tool are chosen by the
+  commit under review, and `runner::file_arguments` is the one place they
+  enter argv. A leading `-` is an option to every tool. A leading `@` is an
+  argument file to picocli (checkstyle) and Clikt (ktlint), both on by default:
+  `@Evil.java` expanded `Evil.java`'s comment `-x Real -x @` into options, and
+  the tool exited clean having checked only that benign file. `./` is the
+  guard rather than `--` because not every registered tool accepts the
+  separator, and narrowing strips it again through `narrow::joined_reported`.
 - **`cargo clippy` takes no file arguments** (`ToolSpec::arguments =
   ToolArguments::Project`). It checks a crate and rejects a path outright, so appending files
   makes every Rust run `Unavailable`. A whole-project tool is invoked bare and
