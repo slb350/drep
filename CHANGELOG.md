@@ -24,6 +24,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   instances either. Every gate the refresh runs passed after the update, so no package was
   held back because it broke one; the three held-back entries keep their existing reasons.
 
+### Security
+
+- A file whose name begins with `@` is linted as a file. checkstyle and ktlint
+  read an `@name` argument as a file of further arguments, and both do so by
+  default. A commit adding `@Evil.java` beside an `Evil.java` whose comment read
+  `-x Real -x @` made checkstyle 14.5.0 skip every other file it was handed and
+  exit clean, and `val note = "!RealK.kt"` in `EvilK.kt` did the same to ktlint
+  2.0.0 for `@EvilK.kt`. `check --staged` then reported no linter finding for
+  any of the six files, although four broke the project's configured rules. Such
+  a name now reaches the tool as `./@Evil.java`, the guard already applied to
+  names beginning with `-`.
+
 ## [3.2.1] - 2026-12-18
 
 ### Fixed
