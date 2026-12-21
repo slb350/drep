@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The Rust 1.88-compatible lockfile refresh, with no advisory behind any of it: `cargo audit`
+  and `osv-scanner` reported no vulnerability or OSV finding before the update and nothing
+  after it, and nothing is ignored or allowlisted. The substantive moves are `open-agent-sdk`
+  0.11.14, which stops retrying a request that could never be built - such as an invalid
+  `base_url` - through the whole backoff budget; `openssl` 0.10.83, which fixes undefined
+  behavior in the PSK and PEM password callbacks and in the AES key-wrap paths; and
+  `openssl-sys` 0.9.119 with `openssl-src` 400.1.0, whose `vendored` feature now builds
+  OpenSSL 4, so the arm64 Linux cross build carries OpenSSL 4.1.0 where it carried 3.6.3.
+  `tokio` 1.55.0 no longer enables `parking_lot` under `full` and moves its Windows API
+  bindings to `windows-bindgen`, `tracing` 0.1.45 and `cc` 1.15.0 carry minor fixes, and
+  `smallvec` 1.16.7, `httpdate` 1.0.4, `libc` 0.2.192 and `autocfg` 1.5.2 are patch updates;
+  `hyper-rustls` 0.27.11 and `zlib-rs` 0.6.10 move in the lockfile only, because no target
+  instances either. Every gate the refresh runs passed after the update, so no package was
+  held back because it broke one; the three held-back entries keep their existing reasons.
+
 ### Security
 
 - A file whose name begins with `@` is linted as a file. checkstyle and ktlint
