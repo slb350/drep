@@ -48,8 +48,8 @@ impl GitRepo {
         repo
     }
 
-    /// `git init` without making any commits — for the empty-tree fallback
-    /// test. The repo is a working repo, just one without history.
+    /// `git init` without making any commits — for first-commit tests.
+    /// The repo is a working repo, just one without history.
     pub async fn init_no_commits() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("drep-diff-test-")

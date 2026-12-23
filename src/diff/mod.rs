@@ -40,13 +40,6 @@ use prefix::{from_prefix, hunks_from, paths_from, working_prefix};
 pub use uncommitted::{Uncommitted, diverging_from, uncommitted_paths};
 use uncommitted::{diverging_from_with, uncommitted_paths_with};
 
-/// The well-known SHA for the empty git tree.
-///
-/// On a fresh `git init` (no commits yet) there is no `HEAD` to diff against,
-/// so drep diffs against this instead. Otherwise every first commit on a new
-/// repository would fail with "fatal: ambiguous argument 'HEAD'".
-const EMPTY_TREE: &str = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
-
 /// How long `current_commit_sha` is willing to wait for `git` to answer.
 ///
 /// Used to be wall-clock unbounded, which was fine until a hung `git` stalled
@@ -84,17 +77,6 @@ impl std::fmt::Display for GitError {
 }
 
 impl std::error::Error for GitError {}
-
-/// Whether `root` has any commit yet.
-///
-/// Single-purpose helper: kept here because it is git semantics, not file
-/// discovery, and the diff commands need to know this both for the empty-tree
-/// fallback and for the `changed_since` no-HEAD case.
-async fn has_head(root: &Path) -> bool {
-    run_git(root, &["rev-parse", "--verify", "HEAD"])
-        .await
-        .is_ok()
-}
 
 /// Resolve a path printed by `git rev-parse` against the queried repository.
 ///
@@ -226,15 +208,14 @@ async fn git_diff(root: &Path, selection: &[&str], env: GitEnv<'_>) -> Result<St
 ///
 /// `--diff-filter=ACMRT` excludes deletions on purpose: a deleted file
 /// cannot be analyzed, and passing it on would look like an unreadable file
-/// rather than an absent one. The empty-tree fallback covers the
-/// initial-commit case (no `HEAD` yet).
+/// rather than an absent one. Git's `--cached` mode handles the initial
+/// commit by comparing the index with the empty tree.
 pub async fn staged_files(
     root: &Path,
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<PathBuf>, GitError> {
-    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
-    let view = view?;
-    let names = view.staged_diff(root, head, NAMES, Moves::Detected).await?;
+    let view = WorkingView::of(root).await?;
+    let names = view.staged_diff(root, NAMES, Moves::Detected).await?;
     Ok(paths_from(filter_paths(&names, wanted), &view.prefix))
 }
 
@@ -252,10 +233,9 @@ pub async fn staged_contents(
     root: &Path,
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<(PathBuf, std::io::Result<String>)>, GitError> {
-    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
-    let view = view?;
+    let view = WorkingView::of(root).await?;
     let paths = filter_paths(
-        &view.staged_diff(root, head, NAMES, Moves::Detected).await?,
+        &view.staged_diff(root, NAMES, Moves::Detected).await?,
         wanted,
     );
     let view = &view;
@@ -297,21 +277,14 @@ impl WorkingView {
 
     /// `git diff --cached` in whichever output mode the caller wants.
     ///
-    /// The selection rules — the empty-tree fallback here, `--diff-filter=ACMRT`
+    /// The selection rules — `--cached` here and `--diff-filter=ACMRT`
     /// in [`DIFF`] — live once rather than in each staged query. They were
     /// stated twice, and a change applied to one and not the other would make
     /// the file list and the hunk set disagree about what is in scope: drep
     /// would analyze a file the gate never listed, which is exactly the class
     /// of failure this module exists to prevent.
-    async fn staged_diff(
-        &self,
-        root: &Path,
-        head: bool,
-        mode: &str,
-        moves: Moves,
-    ) -> Result<String, GitError> {
-        let base: &[&str] = if head { &[] } else { &[EMPTY_TREE] };
-        let selection = [&["--cached", mode], moves.flags(), base].concat();
+    async fn staged_diff(&self, root: &Path, mode: &str, moves: Moves) -> Result<String, GitError> {
+        let selection = [&["--cached", mode][..], moves.flags()].concat();
         git_diff(root, &selection, self.env()).await
     }
 
@@ -319,14 +292,10 @@ impl WorkingView {
     async fn staged_hunks(
         &self,
         root: &Path,
-        head: bool,
         wanted: fn(&Path) -> bool,
     ) -> Result<Vec<Hunk>, GitError> {
         let unified = unified();
-        reviewed_hunks(wanted, |moves| {
-            self.staged_diff(root, head, &unified, moves)
-        })
-        .await
+        reviewed_hunks(wanted, |moves| self.staged_diff(root, &unified, moves)).await
     }
 
     /// The content the commit records for `path`: its blob in the index, as UTF-8 text.
@@ -358,10 +327,9 @@ pub(crate) async fn staged_work(
     root: &Path,
     wanted: fn(&Path) -> bool,
 ) -> Result<(Vec<Hunk>, Uncommitted), GitError> {
-    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
-    let view = view?;
+    let view = WorkingView::of(root).await?;
     let (hunks, uncommitted) = tokio::join!(
-        view.staged_hunks(root, head, wanted),
+        view.staged_hunks(root, wanted),
         uncommitted_paths_with(root, &view)
     );
     Ok((hunks_from(hunks?, &view.prefix), uncommitted?))
@@ -400,7 +368,7 @@ pub(crate) async fn branch_work(
     Ok((base, hunks_from(hunks?, &view.prefix), diverging?))
 }
 
-/// `git diff <ref>...<HEAD|empty-tree>` in whichever output mode is wanted.
+/// `git diff <ref>...<HEAD|tip>` in whichever output mode is wanted.
 ///
 /// The three-dot spec is built once for the same reason as `staged_diff`: the
 /// merge-base semantics are a decision, and `changed_since`/`hunks_since` must
@@ -429,12 +397,9 @@ async fn since_diff(
     // there reviews the wrong branch entirely and green-lights the pushed one
     // unseen - the exact "unanalyzed reported as clean" failure the gate
     // exists to prevent.
-    // No `EMPTY_TREE` fallback here, unlike `staged_diff`. A three-dot spec is
-    // a *symmetric difference between two commits*, and the empty tree is a
-    // tree - git rejects `<ref>...4b825dc` with "Invalid symmetric difference
-    // expression" whatever `<ref>` is. So the fallback could never produce a
-    // diff; it only turned "this repo has no commits" into a confusing message
-    // about symmetric differences. An implicit tip needs a commit on the current branch.
+    // A three-dot spec compares the merge base of two commits with the tip.
+    // Unlike `git diff --cached`, an implicit tip needs a commit on the
+    // current branch; the empty tree cannot stand in for a missing HEAD.
     let ref_b = tip.unwrap_or("HEAD");
     let spec = format!("{git_ref}...{ref_b}");
     let selection = [&[mode][..], moves.flags(), &[&spec]].concat();
@@ -493,14 +458,13 @@ pub const CONTEXT_LINES: u32 = 20;
 
 /// Hunks for the files staged for commit.
 ///
-/// Same selection as `staged_files` — `--diff-filter=ACMRT`, empty-tree
-/// fallback when there is no HEAD — but the diff itself rather than the
-/// names. `CONTEXT_LINES` of context is requested so the model reading each
+/// Same selection as `staged_files` — `--diff-filter=ACMRT`, with Git's
+/// built-in empty-tree comparison when there is no HEAD — but the diff rather
+/// than the names. `CONTEXT_LINES` of context is requested so the model reading each
 /// hunk has the surrounding function body to compare against.
 pub async fn staged_hunks(root: &Path, wanted: fn(&Path) -> bool) -> Result<Vec<Hunk>, GitError> {
-    let (head, view) = tokio::join!(has_head(root), WorkingView::of(root));
-    let view = view?;
-    let hunks = view.staged_hunks(root, head, wanted).await?;
+    let view = WorkingView::of(root).await?;
+    let hunks = view.staged_hunks(root, wanted).await?;
     Ok(hunks_from(hunks, &view.prefix))
 }
 
