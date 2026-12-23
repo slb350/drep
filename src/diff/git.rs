@@ -44,7 +44,7 @@ pub(crate) async fn git_query(root: &Path, args: &[&str]) -> Result<Option<Strin
 /// Every git invocation is bounded.
 ///
 /// The timeout lives here rather than at one call site: `current_commit_sha`
-/// wrapped itself, but `staged_files`, `changed_since` and `has_head` called
+/// wrapped itself, but `staged_files` and `changed_since` called
 /// this bare, so a hung git blocked the gate indefinitely. `kill_on_drop` only
 /// helps when the future is dropped, which nothing was doing.
 ///

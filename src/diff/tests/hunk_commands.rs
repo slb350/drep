@@ -38,9 +38,8 @@ async fn staged_hunks_reports_a_real_line_number_for_a_modified_staged_file() {
 
 #[tokio::test]
 async fn staged_hunks_works_on_a_repo_with_no_commits_yet() {
-    // The empty-tree fallback: a fresh `git init` has no HEAD. Without
-    // the fallback, this would error and the pre-commit install on a
-    // brand new repo would block the user's first commit.
+    // Git's `diff --cached` compares with the empty tree before the first
+    // commit. The gate must still see the first staged hunk.
     let repo = GitRepo::init_no_commits().await;
     let root = repo.root();
 
@@ -169,11 +168,11 @@ async fn staged_hunks_requests_at_least_fifteen_context_lines() {
 
 /// `--diff` in a repo with no commits reports that plainly.
 ///
-/// A three-dot spec is a symmetric difference between two *commits*; the empty
-/// tree is not one, so the fallback that used to live here could never produce
-/// a diff - it only turned "no commits yet" into git's opaque "Invalid
-/// symmetric difference expression". The message now names the situation and
-/// the way out.
+/// A three-dot spec compares the merge base of two *commits* with the tip; the
+/// empty tree is not a commit, so the fallback that used to live here could
+/// never produce a diff. It only turned "no commits yet" into git's opaque
+/// "Invalid symmetric difference expression". The message now names the
+/// situation and the way out.
 ///
 /// The `--tip` half pins that an explicit tip is used verbatim rather than
 /// being replaced by any fallback: without it, ignoring `tip` would pass.

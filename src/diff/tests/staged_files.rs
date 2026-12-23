@@ -72,9 +72,8 @@ async fn excludes_a_staged_non_target_file() {
 
 #[tokio::test]
 async fn works_on_a_repo_with_no_commits_yet() {
-    // The empty-tree fallback: a fresh `git init` has no `HEAD`. Without the
-    // fallback, this would error and the `pre-commit` install on a brand
-    // new repo would block the user's very first commit.
+    // Git's `diff --cached` compares with the empty tree before the first
+    // commit. This must keep the first staged file visible to the gate.
     let repo = GitRepo::init_no_commits().await;
     let root = repo.root();
 

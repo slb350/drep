@@ -265,6 +265,11 @@ comes back.
   timeout to find out. `--output` is passed for the same reason the verdict
   reads files: an unpinned `mutants.out` in the working directory is
   overwritten by a concurrent run in the same tree.
+- **Staged diffs use Git's native unborn-HEAD behavior.** `git diff --cached`
+  compares the index with the empty tree before the first commit. An explicit
+  empty-tree fallback and `has_head` probe produced the same staged output, so
+  mutation testing correctly found the probe unobservable. Keep the existing
+  first-commit file and hunk tests; branch-range diffs still require commits.
 - **Every file under a `tests/` directory must be declared in that directory's
   `mod.rs`.** Rust silently ignores files no `mod` points at; four such files once
   held 31 tests that never compiled while the count looked right. Verify by
