@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.2] - 2026-12-23
+
 ### Changed
 
 - The Rust 1.88-compatible lockfile refresh, with no advisory behind any of it: `cargo audit`
@@ -1960,7 +1962,8 @@ LLM for review, and gates commits and pushes on the result. That is all it does.
 - Python, JavaScript, TypeScript, Go and Rust are all first-class. Adding a
   language is an entry in one table.
 
-[Unreleased]: https://github.com/slb350/drep/compare/v3.2.1...HEAD
+[Unreleased]: https://github.com/slb350/drep/compare/v3.2.2...HEAD
+[3.2.2]: https://github.com/slb350/drep/compare/v3.2.1...v3.2.2
 [3.2.1]: https://github.com/slb350/drep/compare/v3.2.0...v3.2.1
 [3.2.0]: https://github.com/slb350/drep/compare/v3.1.14...v3.2.0
 [3.1.14]: https://github.com/slb350/drep/compare/v3.1.13...v3.1.14
