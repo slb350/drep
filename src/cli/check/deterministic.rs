@@ -520,12 +520,8 @@ fn plan_tasks(work: &Work, root: &Path) -> (Vec<PlannedTask>, Vec<Unconfigured>)
     for (language, files) in languages::group_by_language(&paths) {
         for &spec in language.tools {
             for file in &files {
-                let absolute = if file.is_absolute() {
-                    (*file).to_path_buf()
-                } else {
-                    repository_root.join(file)
-                };
-                let Some(workspace_root) = config_cache.configuration_root(spec, file) else {
+                let absolute = repository_root.join(file);
+                let Some(workspace_root) = config_cache.configuration_root(spec, &absolute) else {
                     unconfigured.push(Unconfigured {
                         spec,
                         file: (*file).to_path_buf(),

@@ -41,11 +41,7 @@ pub fn is_scan_target(path: &Path) -> bool {
 /// document the commit records, and `Path::extension` answering `"md "` dropped
 /// it from `lint-docs --staged` unanalyzed while the run reported clean.
 pub fn is_markdown(path: &Path) -> bool {
-    path.extension()
-        .and_then(|extension| extension.to_str())
-        .is_some_and(|extension| {
-            languages::without_name_padding(extension).eq_ignore_ascii_case("md")
-        })
+    languages::matches_extension(path, "md")
 }
 
 /// Hardcoded ignored dirs that belong to no single language: VCS metadata,

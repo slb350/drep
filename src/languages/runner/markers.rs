@@ -1,10 +1,12 @@
 //! Whether a project has opted into a tool, by the configuration files its spec names.
 
+use std::collections::HashMap;
 use std::ffi::OsString;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use super::ancestry::{absolute, ancestors_within};
+use crate::languages::matches_extension;
 use crate::languages::spec::ToolSpec;
-use crate::languages::without_name_padding;
 
 /// Whether the project has opted into this tool.
 ///
@@ -52,11 +54,7 @@ pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> 
             // `Widget.csproj ` is still the project the commit records, and an
             // exact comparison would leave the tool unconfigured and the
             // deterministic layer silently skipped.
-            Path::new(found)
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| without_name_padding(ext).eq_ignore_ascii_case(extension))
-                && root.join(found).is_file()
+            matches_extension(Path::new(found), extension) && root.join(found).is_file()
         }) {
             return Some(found.to_string_lossy().into_owned());
         }
@@ -67,13 +65,57 @@ pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> 
 /// Whether `path` is what the marker `name` names in `workspace`: a `*.ext` marker any file directly in `workspace` with that extension, whatever its case, and any other marker the one path it spells there.
 pub(crate) fn marker_names_path(workspace: &Path, name: &str, path: &Path) -> bool {
     match name.strip_prefix("*.") {
-        Some(extension) => {
-            path.parent() == Some(workspace)
-                && path
-                    .extension()
-                    .and_then(|ext| ext.to_str())
-                    .is_some_and(|ext| without_name_padding(ext).eq_ignore_ascii_case(extension))
-        }
+        Some(extension) => path.parent() == Some(workspace) && matches_extension(path, extension),
         None => path == workspace.join(name),
+    }
+}
+
+/// Per-run nearest workspace, including misses, by marker list and directory.
+pub(crate) struct ConfigCache {
+    repository_root: PathBuf,
+    roots: HashMap<&'static [&'static str], HashMap<PathBuf, Option<PathBuf>>>,
+}
+
+impl ConfigCache {
+    pub(crate) fn new(repository_root: &Path) -> Self {
+        Self {
+            repository_root: absolute(repository_root),
+            roots: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn configuration_root(&mut self, spec: &ToolSpec, file: &Path) -> Option<PathBuf> {
+        let file = if file.is_absolute() {
+            file
+        } else {
+            &self.repository_root.join(file)
+        };
+        let parent = file.parent()?;
+        let roots = self.roots.entry(spec.config_files).or_default();
+        if let Some(cached) = roots.get(parent) {
+            return cached.clone();
+        }
+
+        // Only directories up to the first match share the answer. A sibling
+        // checks its own markers before inheriting the common parent's result.
+        let mut visited = Vec::new();
+        let mut found = None;
+        for directory in ancestors_within(parent, &self.repository_root) {
+            if let Some(cached) = roots.get(&directory) {
+                found = cached.clone();
+                break;
+            }
+            if is_configured(spec, &directory) {
+                found = Some(directory.clone());
+            }
+            visited.push(directory);
+            if found.is_some() {
+                break;
+            }
+        }
+        for directory in visited {
+            roots.insert(directory, found.clone());
+        }
+        found
     }
 }

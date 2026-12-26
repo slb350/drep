@@ -107,9 +107,29 @@ pub(super) async fn uncommitted_paths_with(
         &view.prefix,
     );
     let listing = listing?;
+    let mut flagged = Vec::new();
+    let mut blobs = Vec::new();
+    let mut filter_input = Vec::new();
+    for entry in index_entries(&listing) {
+        // A flagged regular file needs both checks. Keep only the blob IDs
+        // alongside check-attr's input, since Git echoes each path in order.
+        if matches!(entry.mode, b"100644" | b"100755") {
+            blobs.push(entry.blob);
+            if view.prefix.as_os_str().is_empty() {
+                filter_input.extend_from_slice(entry.name);
+            } else {
+                let path = from_prefix(&path_from_bytes(entry.name.to_vec()), &view.prefix);
+                filter_input.extend_from_slice(path.as_os_str().as_encoded_bytes());
+            }
+            filter_input.push(0);
+        }
+        if entry.flagged() {
+            flagged.push(entry);
+        }
+    }
     let (flagged, filtered) = tokio::join!(
-        flagged_differences(root, view, &listing),
-        filtered_differences(root, view, &listing)
+        flagged_differences(root, view, flagged),
+        filtered_differences(root, view, &blobs, &filter_input)
     );
     let flagged = flagged?;
     paths.extend(filtered?);
@@ -178,13 +198,13 @@ pub(super) async fn diverging_from_with(
 async fn flagged_differences(
     root: &Path,
     view: &WorkingView,
-    listing: &[u8],
+    entries: Vec<IndexEntry<'_>>,
 ) -> Result<Uncommitted, GitError> {
     const LINK: &[u8] = b"120000";
     const GITLINK: &[u8] = b"160000";
     let mut flagged = Uncommitted::default();
     let mut files: Vec<(PathBuf, &[u8])> = Vec::new();
-    for entry in index_entries(listing).filter(IndexEntry::flagged) {
+    for entry in entries {
         let named = from_prefix(&path_from_bytes(entry.name.to_vec()), &view.prefix);
         if entry.mode == GITLINK {
             if submodule_differs(&root.join(&named), entry.blob).await? {
@@ -273,31 +293,23 @@ async fn submodule_differs(path: &Path, commit: &[u8]) -> Result<bool, GitError>
 async fn filtered_differences(
     root: &Path,
     view: &WorkingView,
-    listing: &[u8],
+    blobs: &[&[u8]],
+    input: &[u8],
 ) -> Result<Vec<PathBuf>, GitError> {
-    let regular: Vec<IndexEntry<'_>> = index_entries(listing)
-        .filter(|entry| entry.mode == b"100644" || entry.mode == b"100755")
-        .collect();
-    if regular.is_empty() {
+    if blobs.is_empty() {
         return Ok(Vec::new());
-    }
-    let mut input = Vec::new();
-    for entry in &regular {
-        let path = from_prefix(&path_from_bytes(entry.name.to_vec()), &view.prefix);
-        input.extend_from_slice(path.as_os_str().as_encoded_bytes());
-        input.push(0);
     }
     let attributes = spawn_git_bytes_with_input(
         root,
         &["check-attr", "--stdin", "-z", "filter"],
         view.env(),
-        &input,
+        input,
     )
     .await?;
     // `path NUL filter NUL value NUL`, one record per path in the order given.
     let mut fields = attributes.split(|&byte| byte == 0);
     let mut candidates = Vec::new();
-    for entry in &regular {
+    for &blob in blobs {
         let (Some(attr_path), Some(_attr), Some(value)) =
             (fields.next(), fields.next(), fields.next())
         else {
@@ -306,7 +318,7 @@ async fn filtered_differences(
         if matches!(value, b"unspecified" | b"unset" | b"set" | b"lfs") {
             continue;
         }
-        candidates.push((entry.blob, path_from_bytes(attr_path.to_vec())));
+        candidates.push((blob, path_from_bytes(attr_path.to_vec())));
     }
     let results: Vec<Option<PathBuf>> = futures::stream::iter(candidates)
         .map(|(blob, path)| async move {

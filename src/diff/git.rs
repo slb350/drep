@@ -5,8 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::process::{ChildStdout, Command};
 
 use super::GitError;
 
@@ -186,7 +186,9 @@ pub(super) async fn spawn_git_verbatim<S: AsRef<OsStr>>(
     env: GitEnv<'_>,
 ) -> Result<String, GitError> {
     let stdout = spawn_git_bytes(root, args, env).await?;
-    Ok(String::from_utf8_lossy(&stdout).into_owned())
+    // Reuse Git's stdout buffer for UTF-8 patches, which can be large.
+    Ok(String::from_utf8(stdout)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned()))
 }
 
 /// Spawn git in `root` with the environment `env` describes, and return its trimmed output.
@@ -195,17 +197,11 @@ pub(super) async fn spawn_git(
     args: &[&str],
     env: GitEnv<'_>,
 ) -> Result<String, GitError> {
-    let stdout = spawn_git_bytes(root, args, env).await?;
-    Ok(match String::from_utf8(stdout) {
-        Ok(mut text) => {
-            let end = text.trim_end().len();
-            text.truncate(end);
-            let start = text.len() - text.trim_start().len();
-            text.drain(..start);
-            text
-        }
-        Err(err) => String::from_utf8_lossy(err.as_bytes()).trim().to_owned(),
-    })
+    let mut text = spawn_git_verbatim(root, args, env).await?;
+    text.truncate(text.trim_end().len());
+    let start = text.len() - text.trim_start().len();
+    text.drain(..start);
+    Ok(text)
 }
 
 /// [`spawn_git`]'s output as git wrote it: a blob's content is neither trimmed nor decoded.
@@ -214,7 +210,7 @@ pub(super) async fn spawn_git_bytes<S: AsRef<OsStr>>(
     args: &[S],
     env: GitEnv<'_>,
 ) -> Result<Vec<u8>, GitError> {
-    spawn_git_io(root, args, env, None).await
+    spawn_git_io(root, args, env, None, read_stdout).await
 }
 
 /// [`spawn_git_bytes`] with `input` on git's standard input, for a query that
@@ -226,17 +222,24 @@ pub(super) async fn spawn_git_bytes_with_input<S: AsRef<OsStr>>(
     env: GitEnv<'_>,
     input: &[u8],
 ) -> Result<Vec<u8>, GitError> {
-    spawn_git_io(root, args, env, Some(input)).await
+    spawn_git_io(root, args, env, Some(input), read_stdout).await
+}
+
+async fn read_stdout(mut stdout: ChildStdout) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stdout.read_to_end(&mut bytes).await?;
+    Ok(bytes)
 }
 
 /// Every spawn of git runs here: the environment scrubbed as `env` says,
 /// `input` (if any) on its standard input, and one timeout over the whole run.
-async fn spawn_git_io<S: AsRef<OsStr>>(
+pub(super) async fn spawn_git_io<S: AsRef<OsStr>, T>(
     root: &Path,
     args: &[S],
     env: GitEnv<'_>,
     input: Option<&[u8]>,
-) -> Result<Vec<u8>, GitError> {
+    read: impl AsyncFnOnce(ChildStdout) -> std::io::Result<T>,
+) -> Result<T, GitError> {
     let mut command = Command::new("git");
     command
         .args(args)
@@ -290,10 +293,13 @@ async fn spawn_git_io<S: AsRef<OsStr>>(
                 let _ = stdin.write_all(input).await;
             }
         };
-        let ((), output) = tokio::join!(feed, child.wait_with_output());
-        output
+        // Stream stdout while wait_with_output drains stderr. Batched blob
+        // reads can then fill each final buffer without retaining a second copy.
+        let stdout = child.stdout.take().expect("piped git stdout");
+        let ((), stdout, output) = tokio::join!(feed, read(stdout), child.wait_with_output());
+        output.map(|output| (stdout, output))
     };
-    let output = match tokio::time::timeout(GIT_TIMEOUT, run).await {
+    let (stdout, output) = match tokio::time::timeout(GIT_TIMEOUT, run).await {
         Ok(result) => result,
         Err(_) => {
             return Err(GitError::Spawn(format!(
@@ -314,5 +320,5 @@ async fn spawn_git_io<S: AsRef<OsStr>>(
             stderr: String::from_utf8_lossy(&output.stderr).trim().to_owned(),
         });
     }
-    Ok(output.stdout)
+    stdout.map_err(|err| GitError::Spawn(err.to_string()))
 }

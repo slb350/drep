@@ -384,3 +384,37 @@ fn synchronous_cli_commands_run_through_the_binary() {
         .expect("acknowledge must run");
     assert_eq!(ack.status.code(), Some(2));
 }
+
+#[test]
+fn staged_docs_share_one_git_blob_reader() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    common::git_init(root);
+    for name in ["chapter 1.md", "chapter 2.md", "chapter 3.md"] {
+        std::fs::write(root.join(name), BROKEN_README).unwrap();
+    }
+    common::git_must(root, &["add", "."]);
+    let trace = root.join("trace.json");
+    let output = common::without_outer_git(env!("CARGO_BIN_EXE_drep"), root)
+        .env("GIT_TRACE2_EVENT", &trace)
+        .args(["lint-docs", "--staged", "--strict"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    let findings = String::from_utf8(output.stdout).unwrap();
+    assert_eq!(
+        findings.matches("missing_space_after_heading").count(),
+        3,
+        "{findings}"
+    );
+    let readers = std::fs::read_to_string(trace)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .filter(|event| event["event"] == "cmd_name" && event["name"] == "cat-file")
+        .count();
+    assert_eq!(
+        readers, 1,
+        "staged documents should share a single Git process"
+    );
+}

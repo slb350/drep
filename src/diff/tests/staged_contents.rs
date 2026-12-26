@@ -202,3 +202,68 @@ async fn a_name_ending_with_a_space_is_read_as_itself() {
     assert_eq!(path, &PathBuf::from("doc.md "));
     assert_eq!(content.as_deref().expect("readable"), "# Evil\n\n```\n");
 }
+
+#[tokio::test]
+async fn binary_bytes_and_empty_blobs_cannot_shift_the_next_document() {
+    let repo = GitRepo::init_no_commits().await;
+    let root = repo.root();
+    fs::write(root.join("a.md"), b"").unwrap();
+    fs::write(root.join("b.md"), b"a\0b\nblob 9\n").unwrap();
+    fs::write(root.join("c.md"), [0xff]).unwrap();
+    fs::write(root.join("d.md"), "café").unwrap();
+    run_in(root, &["add", "."]).await;
+    fs::write(root.join("d.md"), "unstaged").unwrap();
+
+    let docs = staged_contents(root, files::is_markdown).await.unwrap();
+    assert_eq!(docs.len(), 4);
+    assert_eq!(docs[0].1.as_deref().unwrap(), "");
+    assert_eq!(docs[1].1.as_deref().unwrap(), "a\0b\nblob 9\n");
+    assert_eq!(
+        docs[2].1.as_ref().unwrap_err().kind(),
+        std::io::ErrorKind::InvalidData
+    );
+    assert_eq!(docs[3].1.as_deref().unwrap(), "café");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn request_delimiters_in_a_name_never_select_another_document() {
+    // Exercise each separately so one fallback cannot mask the other.
+    for name in ["a.md\n:0:a.md", "a.md\r"] {
+        let repo = GitRepo::init().await;
+        let root = repo.root();
+        fs::write(root.join("a.md"), "first").unwrap();
+        fs::write(root.join(name), "second").unwrap();
+        run_in(root, &["add", "."]).await;
+        let docs = staged_contents(root, files::is_markdown).await.unwrap();
+        assert_eq!(docs.len(), 2, "{name:?}");
+        assert_eq!(docs[0].1.as_deref().unwrap(), "first", "{name:?}");
+        assert_eq!(docs[1].1.as_deref().unwrap(), "second", "{name:?}");
+    }
+}
+
+#[tokio::test]
+async fn only_complete_batches_of_exactly_the_requested_blobs_are_usable() {
+    use crate::diff::contents::parse_batch;
+    let frame = b"blob 3\nabc\n";
+    assert_eq!(
+        parse_batch(&frame[..], 1).await.unwrap()[0]
+            .as_deref()
+            .unwrap(),
+        "abc"
+    );
+    assert!(parse_batch(&frame[..], 2).await.is_err());
+    assert!(parse_batch(&frame[..], 0).await.is_err());
+    for bad in [
+        &b"blob 3\nabc"[..],
+        b"blob 3\nab",
+        b"blob 3\nabcx",
+        b"blob 3\nabc\nextra",
+        b"tree 3\nabc\n",
+        b":0:x.md missing\n",
+        b"blob bad\n",
+        b"blob 18446744073709551615\n",
+    ] {
+        assert!(parse_batch(bad, 1).await.is_err(), "{bad:?}");
+    }
+}

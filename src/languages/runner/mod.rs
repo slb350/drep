@@ -40,9 +40,8 @@ pub use parsers::parse_output;
 pub(crate) use ancestry::absolute;
 pub(crate) use ancestry::ancestors_within;
 pub(crate) use ancestry::lexically_normal;
-pub(crate) use markers::configured_marker;
 pub use markers::is_configured;
-pub(crate) use markers::marker_names_path;
+pub(crate) use markers::{ConfigCache, configured_marker, marker_names_path};
 pub(crate) use narrow::joined_reported;
 use narrow::retain_requested;
 
@@ -224,44 +223,6 @@ fn which_first_in(command: &str, path: &std::ffi::OsStr) -> Option<PathBuf> {
         }
     }
     None
-}
-
-/// Per-run memoization of the nearest configured ancestor for each file within
-/// one repository root, avoiding redundant `stat`/`read_dir` walks during
-/// `check` and `doctor` planning.
-///
-/// Looking along each file's ancestor chain avoids both monorepo blind spots
-/// and accidental discovery in unrelated dependency/build directories.
-pub(crate) struct ConfigCache {
-    repository_root: PathBuf,
-    roots: std::collections::HashMap<(&'static [&'static str], PathBuf), Option<PathBuf>>,
-}
-
-impl ConfigCache {
-    pub(crate) fn new(repository_root: &Path) -> Self {
-        Self {
-            repository_root: absolute(repository_root),
-            roots: std::collections::HashMap::new(),
-        }
-    }
-
-    pub(crate) fn configuration_root(&mut self, spec: &ToolSpec, file: &Path) -> Option<PathBuf> {
-        let file = if file.is_absolute() {
-            file.to_path_buf()
-        } else {
-            self.repository_root.join(file)
-        };
-        let parent = file.parent()?;
-        let key = (spec.config_files, parent.to_path_buf());
-        if let Some(cached) = self.roots.get(&key) {
-            return cached.clone();
-        }
-        let found = ancestors_within(parent, &self.repository_root)
-            .into_iter()
-            .find(|directory| is_configured(spec, directory));
-        self.roots.insert(key, found.clone());
-        found
-    }
 }
 
 /// Whether this tool will run here, without running it.

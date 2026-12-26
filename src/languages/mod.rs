@@ -43,10 +43,7 @@ fn detect_index(path: &Path) -> Option<usize> {
     // spelled: its variant is a free-form suffix, and re-reading it against a
     // trimmed name would change which names it claims (`Dockerfile. ` is a
     // non-empty variant today) rather than only add tolerance.
-    if let Some(ext) = path
-        .extension()
-        .and_then(|e| e.to_str())
-        .map(without_name_padding)
+    if let Some(ext) = extension(path)
         && let Some(index) = by_extension(ext)
     {
         return (!definitions::is_generated(all_languages()[index], path)).then_some(index);
@@ -68,13 +65,18 @@ fn detect_index(path: &Path) -> Option<usize> {
 /// review mode with no hunk and no failure - the silent pass this registry
 /// exists to refuse. Padding is not spelling, exactly as case is not: the same
 /// tolerance the registry already extends to case.
-///
-/// `pub(crate)` because `files::is_markdown` answers the same question for the
-/// other file class, and `runner::markers` for a `*.ext` config marker: one
-/// definition of "the name as classified" keeps the three from disagreeing
-/// about a padded name.
-pub(crate) fn without_name_padding(name: &str) -> &str {
+fn without_name_padding(name: &str) -> &str {
     name.trim_matches(|character: char| character == ' ' || character.is_ascii_control())
+}
+
+/// Source classification, Markdown, and configuration globs all accept
+/// the same padding around a UTF-8 extension.
+fn extension(path: &Path) -> Option<&str> {
+    path.extension()?.to_str().map(without_name_padding)
+}
+
+pub(crate) fn matches_extension(path: &Path, expected: &str) -> bool {
+    extension(path).is_some_and(|ext| ext.eq_ignore_ascii_case(expected))
 }
 
 /// Precomputed O(1) lookup tables over [`all_languages`].
