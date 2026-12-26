@@ -387,3 +387,67 @@ fn a_glob_config_marker_follows_file_symlinks_and_rejects_dir_symlinks() {
         "a symlink to a regular file must match the glob marker"
     );
 }
+
+#[test]
+fn config_cache_reuses_shared_ancestors_but_checks_nearer_markers_first() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let pkg = root.join("pkg");
+    for child in ["left", "right", "nested"] {
+        std::fs::create_dir_all(pkg.join(child)).unwrap();
+    }
+    let spec = ToolSpec {
+        config_files: &["eslint.config.js"],
+        ..ToolSpec::default()
+    };
+    let mut cache = ConfigCache::new(root);
+    let marker = pkg.join("eslint.config.js");
+    std::fs::write(&marker, "").unwrap();
+    assert_eq!(
+        cache.configuration_root(&spec, &pkg.join("left/a.js")),
+        Some(pkg.clone())
+    );
+
+    // A sibling must share the answer from pkg, but a nearer marker wins.
+    std::fs::remove_file(marker).unwrap();
+    assert_eq!(
+        cache.configuration_root(&spec, &pkg.join("right/b.js")),
+        Some(pkg.clone())
+    );
+    std::fs::write(pkg.join("nested/eslint.config.js"), "").unwrap();
+    assert_eq!(
+        cache.configuration_root(&spec, &pkg.join("nested/c.js")),
+        Some(pkg.join("nested"))
+    );
+    assert_eq!(cache.configuration_root(&spec, &root.join("top.js")), None);
+}
+
+#[test]
+fn config_cache_reuses_absent_markers_only_for_one_run_and_marker_list() {
+    let dir = TempDir::new().unwrap();
+    let root = dir.path();
+    let glob = ToolSpec {
+        config_files: &["*.csproj"],
+        ..ToolSpec::default()
+    };
+    let literal = ToolSpec {
+        config_files: &["Project.csproj"],
+        ..ToolSpec::default()
+    };
+    let mut cache = ConfigCache::new(root);
+    let sibling = root.join("src/right/b.cs");
+    assert_eq!(
+        cache.configuration_root(&glob, &root.join("src/left/a.cs")),
+        None
+    );
+    std::fs::write(root.join("Project.csproj"), "").unwrap();
+    assert_eq!(cache.configuration_root(&glob, &sibling), None);
+    assert_eq!(
+        cache.configuration_root(&literal, &sibling),
+        Some(root.to_path_buf())
+    );
+    assert_eq!(
+        ConfigCache::new(root).configuration_root(&glob, &sibling),
+        Some(root.to_path_buf())
+    );
+}

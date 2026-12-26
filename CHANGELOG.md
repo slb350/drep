@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `check` and `doctor` reuse configuration lookups across sibling directories.
+  `check` scans the Git index once for flags and filters, avoids copying UTF-8
+  diffs, and builds the set of reviewable lines after the payload fits.
+- `lint-docs --staged` reads multiple documents in one Git process, with
+  individual reads for filenames the batch protocol cannot represent.
+
 ## [3.2.2] - 2026-12-23
 
 ### Changed

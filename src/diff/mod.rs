@@ -17,14 +17,12 @@
 //! - `current_commit_sha` is the one place this is reversed: it only feeds
 //!   a cache key, and a cache-key component must never take the analysis down.
 
-use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use futures::StreamExt;
-
 use crate::files;
 
+mod contents;
 mod git;
 pub mod hunks;
 mod moved;
@@ -32,11 +30,11 @@ mod prefix;
 mod quoting;
 mod uncommitted;
 
-use git::{GitEnv, committing_index, spawn_git_bytes, spawn_git_verbatim};
+use git::{GitEnv, committing_index, spawn_git_verbatim};
 pub(crate) use git::{git_query, run_git, same_directory};
 use hunks::Hunk;
 use moved::{Moves, reviewed_hunks};
-use prefix::{from_prefix, hunks_from, paths_from, working_prefix};
+use prefix::{hunks_from, paths_from, working_prefix};
 pub use uncommitted::{Uncommitted, diverging_from, uncommitted_paths};
 use uncommitted::{diverging_from_with, uncommitted_paths_with};
 
@@ -215,12 +213,11 @@ pub async fn staged_files(
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<PathBuf>, GitError> {
     let view = WorkingView::of(root).await?;
-    let names = view.staged_diff(root, NAMES, Moves::Detected).await?;
-    Ok(paths_from(filter_paths(&names, wanted), &view.prefix))
+    let paths = view.staged_paths(root, wanted).await?;
+    Ok(paths_from(paths, &view.prefix))
 }
 
-/// How many staged files have their content read at once: one `git cat-file`
-/// each, bounded like drep's other child-process fan-outs.
+/// Maximum parallel Git reads for filters and individual staged blobs.
 const CONTENT_READ_CONCURRENCY: usize = 4;
 
 /// Each staged file `wanted` accepts, with the content the commit records for it.
@@ -234,19 +231,12 @@ pub async fn staged_contents(
     wanted: fn(&Path) -> bool,
 ) -> Result<Vec<(PathBuf, std::io::Result<String>)>, GitError> {
     let view = WorkingView::of(root).await?;
-    let paths = filter_paths(
-        &view.staged_diff(root, NAMES, Moves::Detected).await?,
-        wanted,
-    );
-    let view = &view;
-    Ok(futures::stream::iter(paths)
-        .map(|path| async move {
-            let content = view.content(root, &path).await;
-            (from_prefix(&path, &view.prefix), content)
-        })
-        .buffered(CONTENT_READ_CONCURRENCY)
-        .collect()
-        .await)
+    let paths = view.staged_paths(root, wanted).await?;
+    let blobs = contents::read(root, &paths, view.env()).await;
+    Ok(paths_from(paths, &view.prefix)
+        .into_iter()
+        .zip(blobs)
+        .collect())
 }
 
 /// What the working-tree and index queries share: the index the commit is being
@@ -298,26 +288,14 @@ impl WorkingView {
         reviewed_hunks(wanted, |moves| self.staged_diff(root, &unified, moves)).await
     }
 
-    /// The content the commit records for `path`: its blob in the index, as UTF-8 text.
-    ///
-    /// The `:0:<path>` spec is built from the path's bytes, so a name that is not
-    /// UTF-8, which `quoting::decode` keeps exactly, reaches git unchanged. The
-    /// stage is always explicit because git reads `:<n>:<rest>` as `<rest>` at
-    /// merge stage `n`: with a bare `:` prefix, a staged `0:guide.md` would
-    /// name the different file `guide.md`.
-    async fn content(&self, root: &Path, path: &Path) -> std::io::Result<String> {
-        let mut spec = OsString::from(":0:");
-        spec.push(path);
-        let args = [OsStr::new("cat-file"), OsStr::new("blob"), &spec];
-        let blob = spawn_git_bytes(root, &args, self.env())
-            .await
-            .map_err(std::io::Error::other)?;
-        String::from_utf8(blob).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "stream did not contain valid UTF-8",
-            )
-        })
+    /// Top-level names for both listing and reading the committing index.
+    async fn staged_paths(
+        &self,
+        root: &Path,
+        wanted: fn(&Path) -> bool,
+    ) -> Result<Vec<PathBuf>, GitError> {
+        let names = self.staged_diff(root, NAMES, Moves::Detected).await?;
+        Ok(filter_paths(&names, wanted))
     }
 }
 

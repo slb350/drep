@@ -54,7 +54,13 @@ pub(super) fn from_prefix(path: &Path, prefix: &Path) -> PathBuf {
 
 /// Each of `paths` as seen from `prefix`.
 pub(super) fn paths_from(paths: Vec<PathBuf>, prefix: &Path) -> Vec<PathBuf> {
-    paths.iter().map(|path| from_prefix(path, prefix)).collect()
+    if prefix.as_os_str().is_empty() {
+        return paths;
+    }
+    paths
+        .into_iter()
+        .map(|path| from_prefix(&path, prefix))
+        .collect()
 }
 
 /// Each of `hunks` with its file as seen from `prefix`.

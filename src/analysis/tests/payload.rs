@@ -304,3 +304,17 @@ fn render_within_enforces_exact_boundary_and_reports_exact_byte_count() {
         "one byte over the limit must report TooLarge with the exact rendered byte count"
     );
 }
+
+#[test]
+fn overlapping_hunks_keep_only_the_numbers_actually_shown() {
+    let mut first = Hunk::whole_file("main.rs".into(), "one\ntwo\nthree\n");
+    first.lines.push(removed("old"));
+    let mut overlap = Hunk::whole_file("main.rs".into(), "two\nthree\n");
+    overlap.new_start = 2;
+    let mut last = Hunk::whole_file("main.rs".into(), "last\n");
+    last.new_start = 7;
+
+    let payload = render(rust(), &[last, overlap, first]).unwrap();
+    assert_eq!(payload.valid_lines, BTreeSet::from([1, 2, 3, 7]));
+    assert_eq!(payload.text.matches("     2 | two").count(), 2);
+}

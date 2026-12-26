@@ -752,6 +752,10 @@ comes back.
   tree reverts is still refused; that is the conservative direction. Every ref a
   user or hook supplies goes through `diff::refuse_flag_like` before git sees
   it: `--output=<file>` in that position makes `git diff` write a file.
+  Parse the staged index listing once. Flagged regular files need both
+  flag and clean-filter checks, since hashing can hide a filtered edit.
+  Pass raw names to `check-attr` at the repository root and rebase them
+  when running from a subdirectory.
 - **`crate::http` is the only GET drep issues for itself, and the only bound on
   a body it did not produce.** Reviews go through open-agent-sdk; what is left
   is `drep init` asking an endpoint which models it serves and asking
@@ -955,6 +959,9 @@ comes back.
   repository so workspace fan-out does not manufacture contention on the same
   Cargo build lock. Looking only at the repository root left nested
   eslint/tsconfig projects as LLM-only coverage.
+  `runner::ConfigCache` shares both hits and misses within one planning
+  run, keyed by marker list and directory. Check nearer directories before
+  reusing an ancestor and stop caching at the first match.
 - **Clippy's process ceiling is 1,800 seconds; other tools keep 120.** Cargo
   waits for its build-directory lock inside the child process, so applying the
   generic timeout made an unrelated build turn the whole review into exit 2.
@@ -1300,6 +1307,10 @@ comes back.
   staged `0:doc.md` as the `doc.md` beside it and passed its unclosed fence,
   and a staged `1:doc.md` failed on a missing conflict stage. Any revision
   spec drep builds from a repository path states its stage or tree explicitly.
+  For batched reads, `diff::contents` uses Git’s byte counts to delimit blobs.
+  Read individually when a name contains LF or ends in CR, or when a batch
+  fails or cannot be decoded as exactly one blob per request. Preserve each
+  document’s own UTF-8 error and the committing index on both paths.
 - **`LintOutcome` carries the gate's `Gating`, and the renderer reports it.**
   The footer needs to say whether the findings on screen blocked the run, and
   asking that question a second time in `render` is what `check` documents on

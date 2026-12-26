@@ -312,6 +312,16 @@ async fn lists_an_edit_a_clean_filter_hides() {
         .expect("uncommitted_paths")
         .differing;
     assert_eq!(paths, vec![PathBuf::from("edited.py")]);
+
+    // A flagged regular file still needs the filter check. Git hashes
+    // filtered bytes, so the flag check alone cannot see the extra line.
+    run_in(root, &["update-index", "--assume-unchanged", "edited.py"]).await;
+    let sub = root.join("sub");
+    fs::create_dir(&sub).unwrap();
+    assert_eq!(
+        uncommitted_paths(&sub).await.unwrap().differing,
+        [PathBuf::from("../edited.py")]
+    );
 }
 
 /// The index read is the one the commit is made from, not `.git/index`.

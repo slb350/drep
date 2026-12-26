@@ -22,11 +22,9 @@ use crate::languages::spec::LanguageSupport;
 
 /// The largest payload drep will send to the model, in bytes.
 ///
-/// Declared here, beside the thing it measures, and **enforced by
-/// [`crate::analysis::code_quality::CodeQualityAnalyzer::analyze_file`]** on
-/// the text `render` returns - `render` itself has no size opinion and no way
-/// to report one, since it returns `Option<Payload>` and `None` already means
-/// "no hunks".
+/// `render_within` counts the exact bytes while retaining only bounded
+/// output. [`crate::analysis::code_quality::CodeQualityAnalyzer::analyze_file`]
+/// applies this ceiling to every input mode.
 ///
 /// It used to live in `cli::check` and was consulted only in paths mode, so a
 /// newly-added 5 MB file reached the model whole through `--staged` or
@@ -151,7 +149,9 @@ pub(crate) fn render_within(
         .fold(256usize, usize::saturating_add)
         .min(usize::try_from(max_bytes).unwrap_or(usize::MAX));
     let mut text = BoundedBuffer::new(estimated, max_bytes);
-    let mut valid_lines: BTreeSet<u32> = BTreeSet::new();
+    // Collect numbers in display order and bulk-build the set only when
+    // the payload fits. Overlapping hunks may repeat a line number.
+    let mut valid_lines = Vec::new();
 
     // `write!` into the buffer rather than `push_str(&format!(..))`: the latter
     // allocates a throwaway `String` for every rendered line, and a payload is
@@ -179,7 +179,7 @@ pub(crate) fn render_within(
                 Some(n) => {
                     let _ = writeln!(text, "{}{n:>6} | {}", line.marker(), line.content());
                     if text.bytes <= max_bytes {
-                        valid_lines.insert(n);
+                        valid_lines.push(n);
                     }
                     last_numbered = Some(n);
                 }
@@ -198,7 +198,7 @@ pub(crate) fn render_within(
     } else {
         Some(RenderOutcome::Ready(Payload {
             text: text.text,
-            valid_lines,
+            valid_lines: valid_lines.into_iter().collect(),
         }))
     }
 }
