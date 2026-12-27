@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- A C or Ruby file whose name its linter would rewrite fails the check instead
+  of passing unlinted. cppcheck deletes `"` from a path and turns `\` into `/`,
+  and RuboCop reads a path holding `*` as a glob. A commit adding `ev"il.c`
+  beside a benign `evil.c` made cppcheck 2.23.0 check `evil.c` alone and exit
+  clean, which hid an out-of-bounds write, and `e*[v].rb` beside `ev.rb` did the
+  same to RuboCop 1.93.0. Such a file now makes that tool's run unavailable,
+  naming the file and the character, and `check` exits 2 until it is renamed.
+
 ## [3.2.3] - 2026-12-26
 
 ### Changed

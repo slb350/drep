@@ -25,6 +25,7 @@ pub static PHPCS: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// PHP language entry.

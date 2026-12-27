@@ -820,6 +820,19 @@ comes back.
   the tool exited clean having checked only that benign file. `./` is the
   guard rather than `--` because not every registered tool accepts the
   separator, and narrowing strips it again through `narrow::joined_reported`.
+- **A file name its tool would rewrite is refused, never handed over.** Some
+  tools treat characters *inside* a path argument as syntax: cppcheck deletes
+  every `"` and turns every `\` into `/`, and RuboCop expands any explicit
+  path holding `*` as a `Dir` glob. `ev"il.c` beside a benign
+  `evil.c`, or `e*[v].rb` beside `ev.rb`, had the tool check only the benign
+  file and exit clean. `ToolSpec::name_syntax` lists those characters per
+  tool, and `run_tool_at` returns `Unavailable` naming the file before the
+  tool starts, so the commit fails as unanalyzed instead of passing. It is a
+  refusal rather than an escape because cppcheck has none and RuboCop's would
+  tie drep to one glob dialect.
+  `name_syntax_is_declared_exactly_where_a_tool_rewrites_a_file_argument`
+  pins the table: add a character only after the real tool is shown to
+  rewrite it, because each entry refuses legitimate names too.
 - **`cargo clippy` takes no file arguments** (`ToolSpec::arguments =
   ToolArguments::Project`). It checks a crate and rejects a path outright, so appending files
   makes every Rust run `Unavailable`. A whole-project tool is invoked bare and

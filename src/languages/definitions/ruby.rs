@@ -11,6 +11,10 @@ use crate::languages::spec::{
 /// explicitly-named files; without it, being handed a path on the command
 /// line overrides the config's own exclusions and reports files the project
 /// deliberately does not lint.
+///
+/// `name_syntax` lists `*` because RuboCop's `TargetFinder` expands any
+/// explicit path holding one with `Dir[]`, so the rest of the name becomes a
+/// glob too: handed `./e*[v].rb`, 1.93.0 checked `ev.rb` instead.
 pub static RUBOCOP: ToolSpec = ToolSpec {
     name: "rubocop",
     command: &["rubocop", "--format", "json", "--force-exclusion"],
@@ -25,6 +29,7 @@ pub static RUBOCOP: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
+    name_syntax: &['*'],
 };
 
 /// Ruby language entry.

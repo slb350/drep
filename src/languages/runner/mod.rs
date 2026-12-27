@@ -284,7 +284,19 @@ pub(crate) async fn run_tool_at(
     let mut excluded = Vec::new();
     let mut directories = Vec::new();
     match spec.arguments {
-        ToolArguments::Files => args.extend(file_arguments(files)),
+        ToolArguments::Files => {
+            if let Some((file, syntax)) = name_syntax_in(spec, files) {
+                return ToolOutcome::unavailable(
+                    spec,
+                    format!(
+                        "{} cannot be handed {}: it reads `{syntax}` in a file name as syntax, so it would check a different file. Rename the file to check it",
+                        spec.name,
+                        crate::text::path_label(file)
+                    ),
+                );
+            }
+            args.extend(file_arguments(files));
+        }
         ToolArguments::Project => {}
         ToolArguments::GoPackages => {
             let plan = match go_packages::plan(&executable, workspace_root, files, deadline).await {
@@ -483,6 +495,16 @@ fn file_arguments(files: &[String]) -> impl Iterator<Item = String> + '_ {
         } else {
             f.clone()
         }
+    })
+}
+
+/// The first of `files` whose name holds a character in [`ToolSpec::name_syntax`], with that character.
+///
+/// Such a file cannot be handed to the tool at all: the tool would rewrite the name and check another file, or none, and exit clean.
+fn name_syntax_in<'a>(spec: &ToolSpec, files: &'a [String]) -> Option<(&'a str, char)> {
+    files.iter().find_map(|file| {
+        let syntax = file.chars().find(|c| spec.name_syntax.contains(c))?;
+        Some((file.as_str(), syntax))
     })
 }
 

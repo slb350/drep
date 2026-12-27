@@ -25,6 +25,11 @@ use crate::languages::spec::{
 /// and stays `Ok`), and a cppcheck build that broke the SARIF stream -
 /// moved it, renamed the format - exits 2 saying nothing parseable, which
 /// is `Unavailable` instead of a permanent silent clean pass.
+///
+/// `name_syntax` lists `"` and `\` because cppcheck's command-line parser
+/// passes every path argument through `Path::removeQuotationMarks` and
+/// `Path::fromNativeSeparators` on every platform: handed `./ev"il.c`, 2.23.0
+/// checked `./evil.c` instead and exited 0.
 pub static CPPCHECK: ToolSpec = ToolSpec {
     name: "cppcheck",
     command: &[
@@ -49,6 +54,7 @@ pub static CPPCHECK: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
+    name_syntax: &['"', '\\'],
 };
 
 /// C# deterministic checker.
@@ -76,6 +82,7 @@ pub static DOTNET_FORMAT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Project,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// C language entry.
