@@ -155,9 +155,9 @@ assert_cmd = "2.2"
 # the dev graph. Its own dependency `ordered-float` is held at 5.4.0 by an
 # MSRV-compatible update because 5.5.x declares `rust_version` 1.90, above this
 # floor; it reaches the graph through `saphyr` alone, so no release binary
-# carries it. `saphyr` 0.4.1 is held back by this requirement, not by the floor:
+# carries it. `saphyr` 0.5.0 is held back by this requirement, not by the floor:
 # it declares `rust_version` 1.85.0, but within `0.x` every minor version is an
-# API break and 0.4 is two of them ahead, so adopting it means migrating the
+# API break and 0.5 is three of them ahead, so adopting it means migrating the
 # release-contract test rather than running `cargo update`.
 saphyr = { version = "0.2.2", default-features = false }
 wiremock = "0.6"
