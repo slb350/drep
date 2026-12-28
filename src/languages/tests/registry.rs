@@ -414,6 +414,28 @@ fn every_registered_entry_is_well_formed() {
     }
 }
 
+/// `name_syntax` is declared exactly where a tool was shown to rewrite a file
+/// argument, and only on a tool that is handed files.
+///
+/// Listing a character a tool reads literally refuses ordinary names for
+/// nothing, and dropping one lets a committed name steer the tool onto another
+/// file. A whole-project or package tool never sees a file name in argv, so a
+/// declaration there would be dead data.
+#[test]
+fn name_syntax_is_declared_exactly_where_a_tool_rewrites_a_file_argument() {
+    let mut declared = std::collections::BTreeMap::new();
+    for tool in all_languages().iter().flat_map(|lang| lang.tools) {
+        if !tool.name_syntax.is_empty() {
+            assert_eq!(tool.arguments, spec::ToolArguments::Files, "{}", tool.name);
+            declared.insert(tool.name, tool.name_syntax);
+        }
+    }
+    assert_eq!(
+        declared.into_iter().collect::<Vec<_>>(),
+        [("cppcheck", &['"', '\\'][..]), ("rubocop", &['*'][..])]
+    );
+}
+
 /// The formats that skip unrecognised input are exactly the three whose tools
 /// interleave chatter among diagnostics. The runner's exit-status guard keys
 /// on this set: widening it to a JSON format would report a legitimately
@@ -499,6 +521,7 @@ fn lua_tool_is_configured_exactly_as_specified() {
             serial_in_repository: false,
             arguments: spec::ToolArguments::Files,
             reads_other_sources: true,
+            name_syntax: &[],
         }
     );
 }

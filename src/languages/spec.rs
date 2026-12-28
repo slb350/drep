@@ -139,6 +139,19 @@ pub struct ToolSpec {
     /// of one that does not only costs a refusal, while saying false of one
     /// that does lets an uncommitted file decide a commit's lint. A tool not handed exactly its files ([`ToolArguments::GoPackages`] or [`ToolArguments::Project`]) reads beyond them by definition and must say true, which the registry's tests hold.
     pub reads_other_sources: bool,
+    /// Characters the tool reads as syntax inside a [`ToolArguments::Files`]
+    /// argument rather than as part of the file's name.
+    ///
+    /// The names a tool is handed are chosen by the commit under review, and
+    /// a tool that rewrites one checks some other file, or none, and exits
+    /// clean. cppcheck deletes every `"` from a path argument and turns every
+    /// `\` into `/`; RuboCop expands an argument holding `*` as a `Dir` glob,
+    /// which the literal `e*[v].rb` does not match. cppcheck offers no escape,
+    /// and escaping for RuboCop would tie drep to one glob dialect, so a file
+    /// whose name holds one of these makes the run `Unavailable` before the
+    /// tool starts. A leading `-` or `@` is not listed here: a `./`
+    /// prefix disarms it for every tool.
+    pub name_syntax: &'static [char],
 }
 
 impl Default for ToolSpec {
@@ -157,6 +170,7 @@ impl Default for ToolSpec {
             serial_in_repository: false,
             arguments: ToolArguments::Files,
             reads_other_sources: true,
+            name_syntax: &[],
         }
     }
 }

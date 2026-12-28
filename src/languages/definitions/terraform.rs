@@ -41,6 +41,7 @@ pub static TFLINT: ToolSpec = ToolSpec {
     // and clippy do.
     arguments: ToolArguments::Project,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// Terraform language entry.

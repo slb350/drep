@@ -256,6 +256,53 @@ async fn a_filename_a_tool_would_read_as_an_instruction_is_passed_as_a_path() {
     );
 }
 
+/// A file whose name its tool would rewrite is refused, not handed over.
+///
+/// cppcheck 2.23.0 deletes every `"` from a path argument and turns every `\`
+/// into `/`, and RuboCop 1.93.0 expands an argument holding `*` as a `Dir`
+/// glob, which `e*[v].rb` does not match. Handed a staged `ev"il.c` beside a
+/// benign `evil.c`, or `e*[v].rb` beside `ev.rb`, each checked only the benign
+/// file and exited clean, so the deterministic layer reported nothing for the
+/// file the commit adds. A name holding another tool's syntax character still
+/// reaches this tool unchanged.
+#[tokio::test]
+async fn a_file_name_its_tool_would_rewrite_is_refused_rather_than_handed_over() {
+    use crate::languages::definitions::{CPPCHECK, RUBOCOP};
+
+    for (registered, file, refused) in [
+        (&CPPCHECK, "ev\"il.c", Some('"')),
+        (&CPPCHECK, "src\\evil.c", Some('\\')),
+        (&CPPCHECK, "e*[v].c", None),
+        (&RUBOCOP, "lib/e*[v].rb", Some('*')),
+        (&RUBOCOP, "ev\"il\\x.rb", None),
+    ] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let log = install_argv_logging_stub(dir.path(), "stub");
+        let spec = ToolSpec {
+            local_paths: &["stub"],
+            config_files: &["marker"],
+            ..registered.clone()
+        };
+
+        let outcome = run_tool(&spec, dir.path(), &[file.to_owned()]).await;
+
+        let argv = logged_argv(&log);
+        if let Some(syntax) = refused {
+            assert_eq!(outcome.status, ToolStatus::Unavailable, "{file}");
+            assert!(argv.is_empty(), "{file} reached {}: {argv:?}", spec.name);
+            assert_eq!(
+                outcome.detail,
+                format!(
+                    "{} cannot be handed {file}: it reads `{syntax}` in a file name as syntax, so it would check a different file. Rename the file to check it",
+                    spec.name
+                ),
+            );
+        } else {
+            assert_eq!(argv.last().map(String::as_str), Some(file), "{file}");
+        }
+    }
+}
+
 // ---- run_tool: config_flag ----
 
 /// Builds an argv-recording stub in a temp repo, runs `spec` against it, and

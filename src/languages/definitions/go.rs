@@ -23,6 +23,7 @@ pub static GOFMT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: false,
+    name_syntax: &[],
 };
 
 /// `go vet`. Streams diagnostics to stderr.
@@ -45,6 +46,7 @@ pub static GO_VET: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::GoPackages,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// Go language entry.

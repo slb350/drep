@@ -41,6 +41,7 @@ pub static ESLINT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// TypeScript's compiler-as-checker. Streams diagnostics to stdout.
@@ -60,6 +61,7 @@ pub static TSC: ToolSpec = ToolSpec {
     // project and filter its diagnostics back to the requested files.
     arguments: ToolArguments::Project,
     reads_other_sources: true,
+    name_syntax: &[],
 };
 
 /// JavaScript language entry.
