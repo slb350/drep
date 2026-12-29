@@ -828,8 +828,9 @@ comes back.
   every `"` and turns every `\` into `/`, and RuboCop expands any explicit
   path holding `*` as a `Dir` glob. `ev"il.c` beside a benign
   `evil.c`, or `e*[v].rb` beside `ev.rb`, had the tool check only the benign
-  file and exit clean. `ToolSpec::name_syntax` lists those characters per
-  tool, and `run_tool_at` returns `Unavailable` naming the file before the
+  file and exit clean. `ToolSpec::name_syntax` looks up those characters by
+  command basename. Keep this a method so existing public struct literals
+  compile unchanged. `run_tool_at` returns `Unavailable` naming the file before the
   tool starts, so the commit fails as unanalyzed instead of passing. It is a
   refusal rather than an escape because cppcheck has none and RuboCop's would
   tie drep to one glob dialect.

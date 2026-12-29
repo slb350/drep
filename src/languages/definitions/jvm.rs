@@ -47,7 +47,6 @@ pub static CHECKSTYLE: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
-    name_syntax: &[],
 };
 
 /// Kotlin linter and formatter, run in lint-only mode.
@@ -71,7 +70,6 @@ pub static KTLINT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: false,
-    name_syntax: &[],
 };
 
 /// Java language entry.

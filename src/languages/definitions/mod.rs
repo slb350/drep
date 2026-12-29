@@ -1,8 +1,9 @@
 //! The registered languages, split by ecosystem.
 //!
 //! Adding a language is an entry in its ecosystem file (plus a new file for
-//! a new ecosystem) and, if it has one, a tool output parser. No control flow
-//! anywhere else in drep changes.
+//! a new ecosystem) and, if needed, a tool output parser. If a tool rewrites
+//! file arguments, record those characters in `ToolSpec::name_syntax` and
+//! extend `name_syntax_is_declared_exactly_where_a_tool_rewrites_a_file_argument`.
 //!
 //! Two test fixtures do have to be extended, and neither is derived from this
 //! registry on purpose: the name list in

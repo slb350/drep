@@ -502,8 +502,9 @@ fn file_arguments(files: &[String]) -> impl Iterator<Item = String> + '_ {
 ///
 /// Such a file cannot be handed to the tool at all: the tool would rewrite the name and check another file, or none, and exit clean.
 fn name_syntax_in<'a>(spec: &ToolSpec, files: &'a [String]) -> Option<(&'a str, char)> {
+    let syntax_chars = spec.name_syntax()?;
     files.iter().find_map(|file| {
-        let syntax = file.chars().find(|c| spec.name_syntax.contains(c))?;
+        let syntax = file.chars().find(|c| syntax_chars.contains(c))?;
         Some((file.as_str(), syntax))
     })
 }

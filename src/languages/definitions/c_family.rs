@@ -54,7 +54,6 @@ pub static CPPCHECK: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
-    name_syntax: &['"', '\\'],
 };
 
 /// C# deterministic checker.
@@ -82,7 +81,6 @@ pub static DOTNET_FORMAT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Project,
     reads_other_sources: true,
-    name_syntax: &[],
 };
 
 /// C language entry.

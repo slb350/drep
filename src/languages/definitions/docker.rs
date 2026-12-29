@@ -22,7 +22,6 @@ pub static HADOLINT: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: false,
-    name_syntax: &[],
 };
 
 /// Docker language entry.
