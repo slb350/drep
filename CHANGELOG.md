@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Refresh the Rust 1.88-compatible lockfile with no advisory behind any move:
+  `cargo audit` and `osv-scanner` report no vulnerabilities, warnings or findings
+  before or after. Nineteen packages update; `sirocco` and `adler32furious` are
+  added only as optional, uncompiled `flate2` entries. `open-agent-sdk` 0.11.14
+  to 0.11.16 carries its fetched changelog's streaming and request-preparation
+  fixes without a public API change. The four reported dependency holds remain
+  in place.
+
 ### Security
 
 - A C or Ruby file whose name its linter would rewrite fails the check instead
