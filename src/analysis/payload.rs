@@ -17,7 +17,7 @@
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
-use crate::diff::hunks::Hunk;
+use crate::diff::hunks::{Hunk, HunkLine};
 use crate::languages::spec::LanguageSupport;
 
 /// The largest payload drep will send to the model, in bytes.
@@ -59,9 +59,9 @@ pub struct Payload {
 
 /// Outcome of bounded payload rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum RenderOutcome {
+pub(super) enum RenderOutcome {
     /// Rendered payload within the caller's byte ceiling.
-    Ready(Payload),
+    Ready(String),
     /// The rendered payload would exceed the ceiling; `bytes` is its exact byte
     /// length, counted without retaining the full text in memory.
     TooLarge { bytes: u64 },
@@ -94,6 +94,23 @@ impl BoundedBuffer {
         self.text.push_str(s);
     }
 
+    /// The gutter is at least six columns wide. Removed lines have a
+    /// blank gutter. Feeding each part to the same sink keeps the byte
+    /// count exact after overflow, including seven- to ten-digit numbers.
+    fn push_line(&mut self, number: Option<u32>, line: &HunkLine) {
+        let mut buffer = itoa::Buffer::new();
+        let digits = match number {
+            Some(n) => buffer.format(n),
+            None => "",
+        };
+        self.push(line.marker());
+        self.push_str("      ".get(digits.len()..).unwrap_or_default());
+        self.push_str(digits);
+        self.push_str(" | ");
+        self.push_str(line.content());
+        self.push_str("\n");
+    }
+
     fn push(&mut self, ch: char) {
         let mut buf = [0u8; 4];
         self.push_str(ch.encode_utf8(&mut buf));
@@ -122,25 +139,45 @@ impl std::fmt::Write for BoundedBuffer {
 /// catch it.
 pub fn render(language: &LanguageSupport, hunks: &[Hunk]) -> Option<Payload> {
     match render_within(language, hunks, u64::MAX)? {
-        RenderOutcome::Ready(payload) => Some(payload),
+        RenderOutcome::Ready(text) => Some(Payload {
+            text,
+            valid_lines: valid_lines(hunks),
+        }),
         RenderOutcome::TooLarge { .. } => {
             unreachable!("a rendered payload cannot exceed u64::MAX")
         }
     }
 }
 
+/// Only responses with findings need a membership check. Use the same
+/// numbering as the renderer, including saturating and overlapping hunks.
+pub(super) fn valid_lines(hunks: &[Hunk]) -> BTreeSet<u32> {
+    hunks
+        .iter()
+        .flat_map(Hunk::numbered_new_lines)
+        .map(|(n, _)| n)
+        .collect()
+}
+
 /// Render every hunk belonging to one file while bounding retained memory to
 /// `max_bytes`. Returns [`RenderOutcome::TooLarge`] with the exact rendered
 /// byte count when the output would exceed `max_bytes`.
-pub(crate) fn render_within(
+pub(super) fn render_within(
     language: &LanguageSupport,
     hunks: &[Hunk],
     max_bytes: u64,
 ) -> Option<RenderOutcome> {
-    let file_path = &hunks.first()?.file_path;
-
-    let mut sorted: Vec<&Hunk> = hunks.iter().collect();
-    sorted.sort_by_key(|h| h.new_start);
+    let (first, rest) = hunks.split_first()?;
+    let file_path = &first.file_path;
+    // Whole files and single-hunk diffs need no ordering buffer.
+    let mut ordered;
+    let sorted = if rest.is_empty() {
+        std::slice::from_ref(&first)
+    } else {
+        ordered = hunks.iter().collect::<Vec<_>>();
+        ordered.sort_by_key(|h| h.new_start);
+        ordered.as_slice()
+    };
 
     let estimated = sorted
         .iter()
@@ -149,24 +186,17 @@ pub(crate) fn render_within(
         .fold(256usize, usize::saturating_add)
         .min(usize::try_from(max_bytes).unwrap_or(usize::MAX));
     let mut text = BoundedBuffer::new(estimated, max_bytes);
-    // Collect numbers in display order and bulk-build the set only when
-    // the payload fits. Overlapping hunks may repeat a line number.
-    let mut valid_lines = Vec::new();
-
-    // `write!` into the buffer rather than `push_str(&format!(..))`: the latter
-    // allocates a throwaway `String` for every rendered line, and a payload is
-    // routinely well over a thousand lines. Writing to a `BoundedBuffer` cannot
-    // fail, so the `Result` is discarded deliberately.
+    // Formatting into a BoundedBuffer is infallible, even past the limit.
     let _ = writeln!(text, "File: {}", file_path.display());
     let _ = writeln!(text, "Language: {}", language.display_name);
     text.push('\n');
-    text.push_str(scope_sentence(&sorted));
+    text.push_str(scope_sentence(sorted));
     text.push('\n');
     text.push('\n');
 
     let mut last_numbered: Option<u32> = None;
 
-    for hunk in &sorted {
+    for hunk in sorted {
         if let Some(prev) = last_numbered {
             let gap = hunk.new_start.saturating_sub(prev.saturating_add(1));
             if gap > 0 {
@@ -175,20 +205,9 @@ pub(crate) fn render_within(
         }
 
         for (number, line) in hunk.numbered_lines() {
-            match number {
-                Some(n) => {
-                    let _ = writeln!(text, "{}{n:>6} | {}", line.marker(), line.content());
-                    if text.bytes <= max_bytes {
-                        valid_lines.push(n);
-                    }
-                    last_numbered = Some(n);
-                }
-                // A removed line: six spaces where the number goes. It has no
-                // line in the new file, and inventing one is the error this
-                // whole format exists to prevent.
-                None => {
-                    let _ = writeln!(text, "{}{:>6} | {}", line.marker(), "", line.content());
-                }
+            text.push_line(number, line);
+            if number.is_some() {
+                last_numbered = number;
             }
         }
     }
@@ -196,10 +215,7 @@ pub(crate) fn render_within(
     if text.bytes > max_bytes {
         Some(RenderOutcome::TooLarge { bytes: text.bytes })
     } else {
-        Some(RenderOutcome::Ready(Payload {
-            text: text.text,
-            valid_lines: valid_lines.into_iter().collect(),
-        }))
+        Some(RenderOutcome::Ready(text.text))
     }
 }
 

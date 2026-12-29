@@ -266,6 +266,17 @@ pub(super) async fn write_llm_section<W: Write>(
     // Surface other load failures. `EnvVarUnset` is already reported above;
     // repeating it reads as two separate problems.
     match loaded {
+        Ok(mut config) => {
+            if let Some(site) = site {
+                site.apply(&mut config);
+            }
+            if let Err(err) =
+                crate::llm::chain::ProviderChain::validate_capacities(&config.providers())
+            {
+                writeln!(out, "  {err}")?;
+            }
+            Ok(())
+        }
         Err(config::ConfigError::EnvVarUnset(_, _)) => Ok(()),
         other => report_load_result(out, &config_path, other),
     }

@@ -8,7 +8,7 @@
 //!
 //! Types 1 and 3 to 5 end at a marker string and may hold blank lines; types 6
 //! and 7 end at the next blank line. Type 2, the comment, is left to
-//! `html::block_comment`, which already models it. Three simplifications keep a
+//! `html::block_comments`, which already models it. Three simplifications keep a
 //! misreading from hiding a real finding:
 //!
 //! - **A block with an end marker that never comes is plain text.** Rendered,
@@ -22,10 +22,7 @@
 //!   text line, a heading included, is conservatively taken for one.
 
 use crate::docs::html::match_tag;
-use crate::docs::indented::indent_columns;
-
-/// The widest indentation a block may start at, in columns.
-const MAX_INDENT: usize = 3;
+use crate::docs::indented::block_start;
 
 /// Tag names whose blocks run to a closing marker and may hold blank lines
 /// (start condition 1). They are also barred from start condition 7.
@@ -98,7 +95,10 @@ const BLOCK_NAMES: [&str; 62] = [
 ];
 
 /// How a block that has started ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum End {
+    /// Comments suppress other blocks, but inline HTML owns their exact spans.
+    Comment,
     /// On the first line, the start line included, that holds one of these
     /// strings, whatever their case.
     Marker(&'static [&'static str]),
@@ -112,7 +112,10 @@ enum End {
 /// paragraph before it.
 pub fn mask<S: AsRef<str>>(lines: &[S], fenced: &[bool]) -> Vec<bool> {
     let mut out = vec![false; lines.len()];
-    // Whether the previous line is paragraph text, which type 7 cannot interrupt.
+    // Once a search reaches EOF there is no later closing marker of
+    // that family. Retrying at every stray opener would be quadratic.
+    let mut exhausted = Vec::new();
+    // Type 7 cannot interrupt paragraph text.
     let mut paragraph = false;
     let mut index = 0;
     while index < lines.len() {
@@ -122,47 +125,29 @@ pub fn mask<S: AsRef<str>>(lines: &[S], fenced: &[bool]) -> Vec<bool> {
             index += 1;
             continue;
         }
-        if let Some(close) = comment_end(lines, index) {
-            paragraph = false;
-            index = close + 1;
-            continue;
-        }
-        match block_end(lines, index, paragraph) {
-            Some(last) => {
-                out[index..=last].fill(true);
+        if let Some(end) = block_start(text).and_then(|rest| kind(rest, paragraph))
+            && !exhausted.contains(&end)
+        {
+            if let Some(last) = block_end(lines, index, end) {
+                if end != End::Comment {
+                    out[index..=last].fill(true);
+                }
                 paragraph = false;
                 index = last + 1;
+                continue;
             }
-            None => {
-                paragraph = true;
-                index += 1;
-            }
+            exhausted.push(end);
         }
+        paragraph = true;
+        index += 1;
     }
     out
 }
 
-/// The line `text` starts a block on, less its indentation, if the indentation
-/// allows one.
-fn unindented(text: &str) -> Option<&str> {
-    (indent_columns(text) <= MAX_INDENT).then(|| text.trim_start_matches([' ', '\t']))
-}
-
-/// The line on which a comment opening at `open` closes, when it does.
-///
-/// Whatever a closed comment holds is the comment's, so no block starts in it.
-fn comment_end<S: AsRef<str>>(lines: &[S], open: usize) -> Option<usize> {
-    unindented(lines[open].as_ref())?.strip_prefix("<!--")?;
-    // The search includes the opening line itself. Only indentation precedes
-    // its `<!--`, so a `-->` there either follows the opener or overlaps it,
-    // and the two overlaps, `<!-->` and `<!--->`, are complete comments.
-    (open..lines.len()).find(|i| lines[*i].as_ref().contains("-->"))
-}
-
-/// The last line of the block that starts at `start`, if one does.
-fn block_end<S: AsRef<str>>(lines: &[S], start: usize, paragraph: bool) -> Option<usize> {
-    let rest = unindented(lines[start].as_ref())?;
-    match kind(rest, paragraph)? {
+/// The last line of the block, including a closing marker on the opener.
+fn block_end<S: AsRef<str>>(lines: &[S], start: usize, end: End) -> Option<usize> {
+    match end {
+        End::Comment => (start..lines.len()).find(|i| lines[*i].as_ref().contains("-->")),
         End::Marker(markers) => (start..lines.len()).find(|i| {
             let line = lines[*i].as_ref().as_bytes();
             markers.iter().any(|marker| {
@@ -185,7 +170,9 @@ fn block_end<S: AsRef<str>>(lines: &[S], start: usize, paragraph: bool) -> Optio
 fn kind(rest: &str, paragraph: bool) -> Option<End> {
     let after = rest.strip_prefix('<')?;
     if let Some(declaration) = after.strip_prefix('!') {
-        return if declaration.starts_with("[CDATA[") {
+        return if declaration.starts_with("--") {
+            Some(End::Comment)
+        } else if declaration.starts_with("[CDATA[") {
             Some(End::Marker(&["]]>"]))
         } else if declaration.starts_with(|c: char| c.is_ascii_alphabetic()) {
             Some(End::Marker(&[">"]))

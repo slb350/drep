@@ -269,3 +269,38 @@ async fn a_policy_that_cannot_be_evaluated_is_described_rather_than_failing_doct
         "and the rest of the report still has to arrive; got {report}"
     );
 }
+
+#[tokio::test]
+async fn doctor_checks_only_enabled_limits_after_applying_the_site_ceiling() {
+    let dir = tempfile::tempdir().unwrap();
+    let site = dir.path().join("site.toml");
+    let max = tokio::sync::Semaphore::MAX_PERMITS;
+    let too_many = max + 1;
+    let config = format!(
+        "[[llm]]\nmodel = 'parked'\nenabled = false\nmax_concurrent = {too_many}\n\n\
+         [[llm]]\nmodel = 'valid'\nendpoint = 'http://e/v1'\nmax_concurrent = {max}\n\n\
+         [[llm]]\nmodel = 'oversized'\nendpoint = 'http://e/v1'\nmax_concurrent = {too_many}\n"
+    );
+    std::fs::write(dir.path().join("drep.toml"), config).unwrap();
+    let report = report_with_site(dir.path(), &site).await;
+    let problem = format!("max_concurrent must be between 1 and {max}");
+    assert_eq!(report.matches(&problem).count(), 1, "{report}");
+    assert!(report.contains("[[llm]] #2"), "{report}");
+
+    crate::test_support::git_init(dir.path());
+    write_source(dir.path());
+    let site = write_site_policy(dir.path(), &[".drep-no-llm"]);
+    std::fs::write(dir.path().join(".drep-no-llm"), "").unwrap();
+    let report = report_with_site(dir.path(), &site).await;
+    assert!(report.contains("semantic review is refused"), "{report}");
+    assert!(report.contains(&problem), "{report}");
+    assert!(!report.contains("`drep check` cannot run"), "{report}");
+
+    std::fs::write(&site, "max_concurrent_ceiling = 4\n").unwrap();
+    let report = report_with_site(dir.path(), &site).await;
+    assert!(!report.contains(&problem), "{report}");
+    assert!(
+        report.contains(&format!("{too_many} lowered to 4")),
+        "{report}"
+    );
+}

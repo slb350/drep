@@ -29,6 +29,7 @@
 use std::ops::Range;
 
 use crate::docs::Line;
+use crate::docs::indented::block_start;
 use crate::docs::links::blank_inline_code;
 
 /// For each line, the character ranges that raw HTML covers.
@@ -37,15 +38,9 @@ use crate::docs::links::blank_inline_code;
 /// allocate.
 pub(super) fn spans(lines: &[Line<'_>]) -> Vec<Vec<Range<usize>>> {
     let mut spans = vec![Vec::new(); lines.len()];
-    let mut index = 0;
-    while index < lines.len() {
-        // Resume after the comment: what it holds is already blanked.
-        if let Some(close) = block_comment(lines, index, &mut spans) {
-            index = close;
-        }
-        index += 1;
-    }
+    block_comments(lines, &mut spans);
     let mut joined = Vec::new();
+    let mut extents = Vec::new();
     let mut start = 0;
     while start < lines.len() {
         if !is_prose(&lines[start]) {
@@ -55,7 +50,12 @@ pub(super) fn spans(lines: &[Line<'_>]) -> Vec<Vec<Range<usize>>> {
         let end = (start..lines.len())
             .find(|i| !is_prose(&lines[*i]))
             .unwrap_or(lines.len());
-        paragraph(&lines[start..end], &mut spans[start..end], &mut joined);
+        paragraph(
+            &lines[start..end],
+            &mut spans[start..end],
+            &mut joined,
+            &mut extents,
+        );
         start = end;
     }
     spans
@@ -70,9 +70,17 @@ fn is_prose(line: &Line<'_>) -> bool {
 ///
 /// `joined` is a buffer reused across paragraphs: the lines' characters with a
 /// `\n` between neighbours.
-fn paragraph(lines: &[Line<'_>], spans: &mut [Vec<Range<usize>>], joined: &mut Vec<char>) {
+fn paragraph(
+    lines: &[Line<'_>],
+    spans: &mut [Vec<Range<usize>>],
+    joined: &mut Vec<char>,
+    extents: &mut Vec<Range<usize>>,
+) {
+    if !lines.iter().any(|line| line.text.contains('<')) {
+        return;
+    }
     joined.clear();
-    let mut extents = Vec::with_capacity(lines.len());
+    extents.clear();
     for line in lines {
         let start = joined.len();
         joined.extend(line.text.chars());
@@ -81,12 +89,24 @@ fn paragraph(lines: &[Line<'_>], spans: &mut [Vec<Range<usize>>], joined: &mut V
     }
     blank_inline_code(joined);
     let mut i = 0;
+    let mut comments_exhausted = false;
     while i < joined.len() {
-        if joined[i] == '<'
-            && let Some(end) = match_comment(joined, i).or_else(|| match_tag(joined, i))
-        {
-            record(joined, &extents, i..end + 1, spans);
-            i = end;
+        if joined[i] == '<' {
+            let end = if !comments_exhausted && joined[i..].starts_with(&['<', '!', '-', '-']) {
+                // The closer can overlap the opener, as in `<!-->`.
+                let end = joined[i..]
+                    .windows(3)
+                    .position(|w| w == ['-', '-', '>'])
+                    .map(|offset| i + offset + 2);
+                comments_exhausted = end.is_none();
+                end
+            } else {
+                match_tag(joined, i)
+            };
+            if let Some(end) = end {
+                record(joined, extents, i..end + 1, spans);
+                i = end;
+            }
         }
         i += 1;
     }
@@ -114,67 +134,31 @@ fn record(
     }
 }
 
-/// Record a comment that opens a line and closes on a later one, returning
-/// the index of the closing line.
-///
-/// A comment closed on its own line is left to the paragraph scan, which
-/// treats it exactly like one in the middle of a sentence, and so is a comment
-/// with four or more spaces before it: that is indented code, or prose under a
-/// list item, and either way not a block comment.
-fn block_comment(
-    lines: &[Line<'_>],
-    open: usize,
-    spans: &mut [Vec<Range<usize>>],
-) -> Option<usize> {
-    let line = &lines[open];
-    if line.in_code {
-        return None;
-    }
-    // Spaces are one byte and one character, so the count indexes both.
-    let indent = line.text.bytes().take_while(|b| *b == b' ').count();
-    if indent > 3 || !line.text[indent..].starts_with("<!--") {
-        return None;
-    }
-    // Only an opener's characters are collected: every other line returns
-    // above without allocating.
-    let chars: Vec<char> = line.text.chars().collect();
-    if match_comment(&chars, indent).is_some() {
-        return None;
-    }
-    // From `open`, not `open + 1`: the opening line holds no `-->`, or
-    // `match_comment` would have matched it, so skipping that line by hand
-    // would be an unobservable difference.
-    let (close, after) = (open..lines.len()).find_map(|index| {
-        let text = lines[index].text;
-        text.find("-->")
-            .map(|byte| (index, text[..byte].chars().count() + "-->".len()))
-    })?;
-    // The opener's leading spaces are blanked with it, which no check can see.
-    for index in open..close {
-        spans[index].push(0..width(&lines[index]));
-    }
-    spans[close].push(0..after);
-    Some(close)
-}
+/// A comment starting within three spaces of the margin can cross
+/// paragraph boundaries. Leave single-line comments to the inline scan.
+fn block_comments(lines: &[Line<'_>], spans: &mut [Vec<Range<usize>>]) {
+    let mut remaining = lines.iter().enumerate();
+    while let Some((open, line)) = remaining.next() {
+        let Some(text) = block_start(line.text) else {
+            continue;
+        };
+        if line.in_code || !text.starts_with("<!--") || text.contains("-->") {
+            continue;
+        }
 
-/// A line's length in characters.
-fn width(line: &Line<'_>) -> usize {
-    line.text.chars().count()
-}
-
-/// Match `<!-- ... -->` starting at `start`, returning the index of its last `>`.
-///
-/// The search for `-->` begins inside the opener, as CommonMark 0.31.2 defines
-/// it: `<!-->` and `<!--->` are complete comments.
-fn match_comment(chars: &[char], start: usize) -> Option<usize> {
-    const OPEN: [char; 4] = ['<', '!', '-', '-'];
-    const CLOSE: [char; 3] = ['-', '-', '>'];
-    if !chars[start..].starts_with(&OPEN) {
-        return None;
+        // If this search reaches EOF, no later block comment closes either.
+        let Some((close, after)) = remaining.find_map(|(index, line)| {
+            let text = line.text;
+            text.find("-->")
+                .map(|byte| (index, text[..byte].chars().count() + "-->".len()))
+        }) else {
+            break;
+        };
+        for index in open..close {
+            spans[index].push(0..lines[index].text.chars().count());
+        }
+        spans[close].push(0..after);
     }
-    (start + 2..chars.len())
-        .find(|i| chars[*i..].starts_with(&CLOSE))
-        .map(|i| i + CLOSE.len() - 1)
 }
 
 /// Match an open or closing tag starting at `start`, returning the index of its

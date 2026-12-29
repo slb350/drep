@@ -1,6 +1,6 @@
 [package]
 name = "drep-ai"
-version = "3.2.3"
+version = "3.2.4"
 edition = "2024"
 # `ignore` 0.4.30 introduced let-chains that require Rust 1.88 without
 # declaring that floor. The current `ignore` now declares 1.88 itself;
@@ -11,7 +11,7 @@ rust-version = "1.88"
 description = "A local commit gate: runs the linters your repo configures, and sends changed code to an LLM for review"
 license = "MIT"
 repository = "https://github.com/slb350/drep"
-homepage = "https://github.com/slb350/drep"
+homepage = "https://drep-ai.org"
 readme = "README.md"
 keywords = ["code-review", "linter", "pre-commit", "llm", "static-analysis"]
 categories = ["command-line-utilities", "development-tools"]
@@ -51,6 +51,8 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 # Deterministic tool output parsing and asynchronous process execution.
 regex = "1.13"
+# Format review line numbers in a stack buffer.
+itoa = "1"
 # A version floor as well as a use: `^1.0` also admitted the versions two
 # advisories name for 1.0.156 - RUSTSEC-2026-0649 (deserializing `RawValue` from
 # a `Map` skips JSON validation, `>=1.0.131`) and RUSTSEC-2026-0650 (parsing a

@@ -5,6 +5,10 @@ use std::path::Path;
 
 use tokio::process::Command;
 
+use crate::diff::hunks::{Hunk, HunkLine};
+use crate::diff::staged_hunks;
+use crate::files;
+
 /// Both values of `diff.relative`: git's default, and the setting that names files from the working directory and leaves out the rest.
 pub(crate) const RELATIVE: [&str; 2] = ["false", "true"];
 
@@ -24,45 +28,19 @@ impl GitRepo {
     /// empty commit so subsequent `--cached`/`HEAD` queries behave like a
     /// real repo.
     pub async fn init() -> Self {
-        let dir = tempfile::Builder::new()
-            .prefix("drep-diff-test-")
-            .tempdir()
-            .expect("tempdir");
-        let root = dir.path();
-
-        // Use bin/sh-compatible forms because some CI runners expose a
-        // minimal shell, and the cost of a non-zero exit here is "every
-        // git-touching test fails mysteriously". `init.defaultBranch` is
-        // pinned to `main` so branch-name-sensitive tests do not need to
-        // guess the difference between pre- and post-2.28 git defaults.
-        for argv in [
-            vec!["init", "--quiet", "-b", "main"],
-            vec!["config", "user.email", "drep@example.com"],
-            vec!["config", "user.name", "drep"],
-        ] {
-            run_in(root, &argv).await;
-        }
-
-        let repo = Self { dir };
+        let repo = Self::init_no_commits();
         repo.commit_all("initial").await;
         repo
     }
 
     /// `git init` without making any commits — for first-commit tests.
     /// The repo is a working repo, just one without history.
-    pub async fn init_no_commits() -> Self {
+    pub fn init_no_commits() -> Self {
         let dir = tempfile::Builder::new()
             .prefix("drep-diff-test-")
             .tempdir()
             .expect("tempdir");
-        let root = dir.path();
-        for argv in [
-            vec!["init", "--quiet", "-b", "main"],
-            vec!["config", "user.email", "drep@example.com"],
-            vec!["config", "user.name", "drep"],
-        ] {
-            run_in(root, &argv).await;
-        }
+        crate::test_support::git_init(dir.path());
         Self { dir }
     }
 
@@ -77,19 +55,7 @@ impl GitRepo {
     pub async fn commit_all(&self, message: &str) {
         let root = self.dir.path();
         run_in(root, &["add", "."]).await;
-        run_in(
-            root,
-            &[
-                "-c",
-                "commit.gpgsign=false",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                message,
-            ],
-        )
-        .await;
+        run_in(root, &["commit", "--quiet", "--allow-empty", "-m", message]).await;
     }
 
     /// Create `branch`, pointing at `HEAD`.
@@ -116,4 +82,35 @@ pub(crate) async fn run_in<S: AsRef<std::ffi::OsStr> + std::fmt::Debug>(root: &P
         let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
         panic!("git {args:?} in {} failed: {stderr}", root.display());
     }
+}
+
+/// Every added line the gate would review for `path`, in order.
+pub(super) fn added_lines(hunks: &[Hunk], path: &str) -> Vec<String> {
+    hunks
+        .iter()
+        .filter(|hunk| hunk.file_path == Path::new(path))
+        .flat_map(|hunk| &hunk.lines)
+        .filter_map(|line| match line {
+            HunkLine::Added(text) => Some(text.clone()),
+            HunkLine::Context(_) | HunkLine::Removed(_) => None,
+        })
+        .collect()
+}
+
+pub(super) async fn staged(root: &Path) -> Vec<Hunk> {
+    staged_hunks(root, files::is_scan_target)
+        .await
+        .expect("staged_hunks")
+}
+
+#[test]
+fn fixture_commits_are_isolated_from_global_hooks() {
+    let repo = GitRepo::init_no_commits();
+    assert_eq!(
+        crate::test_support::git_output(
+            repo.root(),
+            &["config", "--local", "--get", "core.hooksPath"]
+        ),
+        ""
+    );
 }

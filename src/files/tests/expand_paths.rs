@@ -4,29 +4,10 @@
 //! pay the LLM twice for the same file. The gitignore-asymmetry is also
 //! deliberate — the user naming a path is the strongest signal we have.
 
-use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use super::{build, is_scan_targetish};
 use crate::files::expand_paths;
-
-/// Build a tree under `root` matching `entries`. See `walk_targets::build`
-/// for the same helper; duplicated because each module owns its fixtures.
-fn build(root: &Path, entries: &[(&str, &str)]) {
-    for (rel, body) in entries {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create parents");
-        }
-        fs::write(&path, body).expect("write file");
-    }
-}
-
-fn is_scan_targetish(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("rs" | "py" | "md")
-    )
-}
 
 #[test]
 fn duplicate_paths_collapse_to_a_single_file() {

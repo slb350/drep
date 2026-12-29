@@ -5,6 +5,7 @@ use crate::languages::definitions;
 use crate::languages::spec;
 use crate::languages::{all_languages, source_extensions, vendored_dirs};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 #[test]
 fn tsc_stream_is_stdout_go_vet_stream_is_stderr() {
@@ -425,15 +426,25 @@ fn every_registered_entry_is_well_formed() {
 fn name_syntax_is_declared_exactly_where_a_tool_rewrites_a_file_argument() {
     let mut declared = std::collections::BTreeMap::new();
     for tool in all_languages().iter().flat_map(|lang| lang.tools) {
-        if !tool.name_syntax.is_empty() {
+        if let Some(syntax) = tool.name_syntax(Path::new(tool.command[0])) {
             assert_eq!(tool.arguments, spec::ToolArguments::Files, "{}", tool.name);
-            declared.insert(tool.name, tool.name_syntax);
+            declared.insert(tool.name, syntax);
         }
     }
     assert_eq!(
         declared.into_iter().collect::<Vec<_>>(),
         [("cppcheck", &['"', '\\'][..]), ("rubocop", &['*'][..])]
     );
+}
+
+#[test]
+fn file_name_rules_follow_the_command_even_with_a_custom_label() {
+    let tool = spec::ToolSpec {
+        name: "project checker",
+        command: &["/opt/bin/cppcheck"],
+        ..spec::ToolSpec::default()
+    };
+    assert_eq!(tool.name_syntax(Path::new("shim")), Some(&['"', '\\'][..]));
 }
 
 /// The formats that skip unrecognised input are exactly the three whose tools
@@ -501,8 +512,8 @@ fn tflint_inspects_nested_modules() {
 /// `(W212)` identifier a user needs to silence a rule in `.luacheckrc`.
 ///
 /// Written as one whole-struct comparison rather than a field list so the
-/// claim is true: a field added to `ToolSpec` fails here until someone
-/// decides what Lua's value for it should be.
+/// claim is true. This literal also pins the public 3.2.3 field set. Adding
+/// a required field would break callers that construct their own specs.
 #[test]
 fn lua_tool_is_configured_exactly_as_specified() {
     assert_eq!(
@@ -521,7 +532,6 @@ fn lua_tool_is_configured_exactly_as_specified() {
             serial_in_repository: false,
             arguments: spec::ToolArguments::Files,
             reads_other_sources: true,
-            name_syntax: &[],
         }
     );
 }

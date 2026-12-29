@@ -157,13 +157,8 @@ impl Check {
 
 /// One line, and where it sits.
 ///
-/// Deliberately does **not** carry the line's characters. Every column drep
-/// reports is a character offset rather than a byte offset - a heading under a
-/// line containing an em dash must not have its column shifted by two - so the
-/// checks do need a `[char]`, but only for the line being examined. Holding one
-/// `Vec<char>` per line meant an allocation per line of every file and 43% of
-/// the analysis pass; [`analyze`] now fills a single reused buffer instead.
-/// [`blocks`] needs no characters at all.
+/// Lines borrow the original text. Column numbers count Unicode scalar
+/// values. Only the link and HTML scanners need reusable character buffers.
 pub(crate) struct Line<'a> {
     /// 1-based line number, as reported.
     pub number: u32,
@@ -206,44 +201,39 @@ pub(crate) fn finding(
 /// top to bottom. The checks themselves run in whatever order is convenient;
 /// grouping output by check would make a reader jump around the file.
 pub fn analyze(path: &Path, content: &str) -> Vec<Finding> {
-    let file_path = path.to_string_lossy().into_owned();
+    let file_path = path.to_string_lossy();
     let raw: Vec<&str> = content.lines().collect();
     let fences = fence::Fences::scan(&raw);
 
     let code = indented::mask(&raw, fences.mask());
 
-    let html_blocks = html_block::mask(&raw, fences.mask());
-
+    let has_html = content.contains('<');
+    let html_blocks = has_html.then(|| html_block::mask(&raw, fences.mask()));
     let lines: Vec<Line<'_>> = raw
-        .iter()
-        .zip(&code)
-        .zip(&html_blocks)
+        .into_iter()
+        .zip(code)
         .enumerate()
-        .map(|(index, ((text, in_code), in_html))| Line {
+        .map(|(index, (text, in_code))| Line {
             number: index as u32 + 1,
             text,
-            in_code: *in_code,
-            in_html: *in_html,
+            in_code,
+            in_html: html_blocks.as_ref().is_some_and(|mask| mask[index]),
         })
         .collect();
 
-    // Two buffers for the whole file rather than one allocation per line:
-    // `chars` holds the line under examination, `scratch` the blanked copy the
-    // link checks work on. Both are cleared and refilled, so peak memory is the
-    // longest line rather than the file.
-    let html = html::spans(&lines);
+    // Raw HTML can span lines, but without an opener there is no need
+    // for a range table or a second pass over paragraphs.
+    let html = has_html.then(|| html::spans(&lines));
     let mut findings = Vec::new();
-    let mut chars: Vec<char> = Vec::new();
-    let mut scratch: Vec<char> = Vec::new();
-    for (line, html) in lines.iter().zip(&html) {
+    let mut scratch = links::Scratch::default();
+    for (index, line) in lines.iter().enumerate() {
         lines::trailing_whitespace(line, &file_path, &mut findings);
         if line.in_code {
             continue;
         }
-        chars.clear();
-        chars.extend(line.text.chars());
-        lines::check_prose(line, &chars, &file_path, &mut findings);
-        links::check(line, &chars, html, &mut scratch, &file_path, &mut findings);
+        lines::check_prose(line, &file_path, &mut findings);
+        let spans = html.as_ref().map_or(&[][..], |ranges| &ranges[index]);
+        links::check(line, spans, &mut scratch, &file_path, &mut findings);
     }
     blocks::check(&lines, &fences, &file_path, &mut findings);
 

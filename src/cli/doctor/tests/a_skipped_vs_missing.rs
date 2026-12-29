@@ -144,7 +144,6 @@ static GHOST_TOOL: ToolSpec = ToolSpec {
     serial_in_repository: false,
     arguments: ToolArguments::Files,
     reads_other_sources: true,
-    name_syntax: &[],
 };
 
 static GHOST_LANG: LanguageSupport = LanguageSupport {

@@ -122,6 +122,13 @@ drep never modifies the working tree. `--diff` and `--pre-commit-push` check a c
 (`diff::diverging_from`). A push of a branch that is not checked out therefore refuses its linters rather than linting
 another tree.
 
+The planner groups files without a configured workspace by tool and parent
+directory. It indexes conflicting paths by lexical parent and shares each
+ancestor's marker lookup across sibling packages for this invocation.
+Literal markers can name nested paths or lead through dangling symlinks.
+An extension glob applies only to entries directly in its directory.
+Working-tree and index-only changes retain separate evidence.
+
 **Semantic** findings come from the model and inform unless `--fail-on` opts
 them into gating. The model parses nothing, which is why multi-language support
 needed no grammars. Severity thresholds over LLM output were never a usable
@@ -143,6 +150,20 @@ Cached verdicts and deterministic tools remain available at the limit; a cold
 semantic miss becomes `ReviewLimit` and exits 2 without contacting a provider.
 Once reserved, the selected misses bypass cache so a concurrently published
 cache entry cannot be counted as this process's fresh response.
+
+Cache-only preflight processes one file at a time. For fresh reviews the
+producer validates one file, then waits for a permit on the first eligible
+provider before preparing the next. Empty, unsupported and oversized inputs
+need no permits. Each attempt releases its permit before failover. A batch of
+unparseable replies can therefore wait on a slower fallback while the
+primary handles new files. Results merge in input order.
+
+Named-path checks and library calls can mix cache hits and misses. Each
+provider's cache is checked before demotion or a permit wait. A queued miss
+keeps its cache key and releases the prompt. The request is rendered again
+from the same immutable hunks when the permit is available. No file is
+reopened and no lookup is repeated after waiting. The chain validates each
+effective concurrency limit before constructing the backend.
 
 The slots live under the current worktree's Git directory, partitioned by
 branch identity. Range checks append the resolved base commit to that identity
@@ -212,6 +233,9 @@ linted, through `Work::lint_only`.
 space, with a blank number for removed lines. The model is never asked to
 derive a line number from an `@@` header, and a finding on a line outside
 `Payload::valid_lines` is dropped rather than clamped to the nearest one.
+The analyzer builds the set only when a response contains issues. Both
+rendering and validation use the hunk's new-file line numbers, including
+context lines. The public renderer still returns the set alongside its text.
 
 ### The chain
 
@@ -347,7 +371,7 @@ read whatever `--fail-on` says.
 
 ## Markdown
 
-Ten checks, one pass, no network and no config file. `docs::fence::Fences` is
+The ten checks share one document analysis. `docs::fence::Fences` is
 derived once per file and is the single answer to "is this line inside a code
 fence"; a check that tracks fence state itself is the bug. Which checks consult
 it is decided by one question: would this check's advice be wrong inside a
@@ -367,6 +391,12 @@ is a continuation. An HTML block (section 4.6, except the comment, which has
 its own handling) is raw HTML to its end condition, so the heading and link
 checks skip it; a block whose end marker never arrives is plain text. The link
 checks treat an `<https://...>` autolink as a link.
+
+Files without a `<` skip the HTML masks. A failed block search rules out
+later closers of that kind. On lines with brackets or a possible URL, the
+link scanner finds complete links from right to left and masks them from
+left to right. This preserves the outer link in an image badge and avoids
+rescanning the rest of the line for every unmatched opening bracket.
 
 Severity answers whether the finding changes how the document renders, which is
 what keeps `--fail-on` calibratable. `unclosed_code_fence` alone is `error`.

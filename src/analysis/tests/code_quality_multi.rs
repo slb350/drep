@@ -17,9 +17,21 @@ use crate::analysis::prompt::build_analysis_prompt;
 use crate::languages::definitions::PYTHON;
 use crate::llm::chain::ProviderChain;
 
-use super::support::analyzer_with_fast_retry;
-use super::support::{analyzer_for, python_hunk};
-use crate::test_support::{cfg_for, request_count, sse, temp_cache};
+use super::support::{analyzer_for, analyzer_with_fast_retry, hunks_for_python_at, python_hunk};
+use crate::test_support::{
+    cfg_for, fast_retry_chain, request_count, server_returning, sse, temp_cache,
+};
+
+const FINDING: &str = r#"{"issues":[{"line":100,"severity":"high","message":"reviewed"}]}"#;
+
+async fn mount_file_reply(server: &MockServer, file: &str, body: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(body_string_contains(format!("src/{file}")))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
+        .mount(server)
+        .await;
+}
 
 /// Criterion 21: `analyze_files` merges findings across files and **unions**
 /// their failures.
@@ -51,14 +63,7 @@ async fn analyze_files_merges_findings_and_unions_failures() {
         let body = format!(
             "{{\"issues\": [{{\"line\": {line}, \"severity\": \"high\", \"category\": \"bug\", \"message\": \"{file}\"}}{bad}], \"summary\": \"\"}}"
         );
-        Mock::given(method("POST"))
-            .and(path("/v1/chat/completions"))
-            .and(body_string_contains(format!("src/{file}")))
-            .respond_with(
-                ResponseTemplate::new(200).set_body_raw(sse(&[&body]), "text/event-stream"),
-            )
-            .mount(&server)
-            .await;
+        mount_file_reply(&server, file, &body).await;
     }
 
     let (analyzer, _dir) = analyzer_for(&server);
@@ -186,14 +191,8 @@ async fn analyze_file_holds_a_limiter_slot_for_the_llm_call() {
 /// cache and the limiter never observes a held slot.
 #[tokio::test]
 async fn cache_hit_does_not_acquire_a_limiter_slot() {
-    let server = MockServer::start().await;
     let body = "{\"issues\": [], \"summary\": \"ok\"}";
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
-        .expect(1)
-        .mount(&server)
-        .await;
+    let server = server_returning(&[body]).await;
 
     let (cache, _dir) = temp_cache();
     let mut cfg = cfg_for(&server, "m", 1);
@@ -203,7 +202,7 @@ async fn cache_hit_does_not_acquire_a_limiter_slot() {
     let chain = ProviderChain::new(&[&cfg]).expect("chain builds");
     let analyzer = CodeQualityAnalyzer::new(chain, cache);
 
-    let hunks = vec![python_hunk("src/lib.py", 100)];
+    let hunks = hunks_for_python_at(100);
     let first = analyzer.analyze_file(&hunks).await;
     // Discarding these with `let _` would let an `Err`-shaped regression hide
     // behind the request count.
@@ -261,17 +260,11 @@ async fn cache_hit_does_not_acquire_a_limiter_slot() {
 /// entry as this process's fresh response.
 #[tokio::test]
 async fn analyze_files_live_bypasses_a_cache_entry() {
-    let server = MockServer::start().await;
     let body = "{\"issues\": [], \"summary\": \"ok\"}";
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
-        .expect(2)
-        .mount(&server)
-        .await;
+    let server = server_returning(&[body]).await;
 
     let (analyzer, _dir) = analyzer_for(&server);
-    let hunks = vec![python_hunk("src/lib.py", 100)];
+    let hunks = hunks_for_python_at(100);
     let first = analyzer.analyze_file(&hunks).await;
     assert!(first.failed_files.is_empty());
 
@@ -293,4 +286,82 @@ fn analyzer_uses_build_analysis_prompt_for_the_system_message() {
     let prompt = build_analysis_prompt(&PYTHON);
     assert!(prompt.contains("expert Python"));
     assert!(prompt.contains("specific concerns"));
+}
+
+#[tokio::test]
+async fn cache_only_preserves_group_order_and_partitions_mixed_input_without_live_requests() {
+    let server = server_returning(&[FINDING]).await;
+    let (analyzer, _dir) = analyzer_for(&server);
+
+    let first = vec![python_hunk("z.py", 100)];
+    let second = vec![python_hunk("a.py", 100)];
+    let warm = analyzer
+        .analyze_files(&[first.clone(), second.clone()])
+        .await;
+    assert_eq!(
+        warm.findings
+            .iter()
+            .map(|f| f.file_path.as_str())
+            .collect::<Vec<_>>(),
+        ["z.py", "a.py"]
+    );
+    let mut mixed = second;
+    mixed.push(python_hunk("b.py", 100));
+    let cached = analyzer
+        .with_cache_only(true)
+        .analyze_files(&[first, mixed])
+        .await;
+    assert_eq!(request_count(&server).await, 2);
+    assert_eq!(cached.findings, warm.findings);
+    assert_eq!(cached.failed_files.len(), 1);
+    assert!(matches!(
+        cached.failed_files.get(std::path::Path::new("b.py")),
+        Some(crate::analysis::result::FailureReason::CacheMiss)
+    ));
+}
+
+/// Holding the fallback permit makes this a causal check: the third file must
+/// be served by the primary before either of the first two can finish.
+#[tokio::test]
+async fn live_reviews_keep_using_the_primary_when_the_fallback_is_full() {
+    let primary = MockServer::start().await;
+    for (file, body) in [("a.py", "prose"), ("b.py", "prose"), ("c.py", FINDING)] {
+        mount_file_reply(&primary, file, body).await;
+    }
+    let fallback = server_returning(&[FINDING]).await;
+    let mut a = cfg_for(&primary, "primary", 1);
+    let mut b = cfg_for(&fallback, "fallback", 1);
+    a.max_concurrent = 1;
+    b.max_concurrent = 1;
+    let (cache, _dir) = temp_cache();
+    let analyzer = CodeQualityAnalyzer::new(fast_retry_chain(&[a, b]), cache);
+    let providers = analyzer.chain().providers();
+    let held = providers[1].limiter().acquire().await;
+    let files = ["src/a.py", "src/b.py", "src/c.py"];
+    let groups = files.map(|path| [python_hunk(path, 100)]);
+    let slices = groups.each_ref().map(|group| group.as_slice());
+    let release = async {
+        while providers[0].served() == 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(request_count(&fallback).await, 0);
+        drop(held);
+    };
+    let (result, ()) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(analyzer.analyze_files_live(&slices), release)
+    })
+    .await
+    .expect("a saturated fallback must not block unrelated primary work");
+
+    assert_eq!(request_count(&primary).await, 7);
+    assert_eq!(request_count(&fallback).await, 2);
+    assert!(result.failed_files.is_empty());
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .map(|f| f.file_path.as_str())
+            .collect::<Vec<_>>(),
+        files
+    );
 }

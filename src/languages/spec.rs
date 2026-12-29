@@ -10,6 +10,8 @@
 //!   prompt - which is why adding a language here is a data change, not a
 //!   refactor.
 
+use std::path::Path;
+
 pub const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 
 /// How to parse the tool's diagnostics into findings.
@@ -87,7 +89,8 @@ pub enum ToolArguments {
 /// A deterministic checker for one language.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
-    /// Tool name, used in logs and finding provenance.
+    /// Tool name, used in logs and finding provenance. Keep the registered
+    /// name when wrapping a command to preserve its file argument checks.
     pub name: &'static str,
     /// argv to run, minus the files. The first element is resolved against `local_paths` before PATH.
     pub command: &'static [&'static str],
@@ -139,19 +142,24 @@ pub struct ToolSpec {
     /// of one that does not only costs a refusal, while saying false of one
     /// that does lets an uncommitted file decide a commit's lint. A tool not handed exactly its files ([`ToolArguments::GoPackages`] or [`ToolArguments::Project`]) reads beyond them by definition and must say true, which the registry's tests hold.
     pub reads_other_sources: bool,
-    /// Characters the tool reads as syntax inside a [`ToolArguments::Files`]
-    /// argument rather than as part of the file's name.
-    ///
-    /// The names a tool is handed are chosen by the commit under review, and
-    /// a tool that rewrites one checks some other file, or none, and exits
-    /// clean. cppcheck deletes every `"` from a path argument and turns every
-    /// `\` into `/`; RuboCop expands an argument holding `*` as a `Dir` glob,
-    /// which the literal `e*[v].rb` does not match. cppcheck offers no escape,
-    /// and escaping for RuboCop would tie drep to one glob dialect, so a file
-    /// whose name holds one of these makes the run `Unavailable` before the
-    /// tool starts. A leading `-` or `@` is not listed here: a `./`
-    /// prefix disarms it for every tool.
-    pub name_syntax: &'static [char],
+}
+
+impl ToolSpec {
+    /// Prefer the selected executable. A local shim may hide the configured
+    /// command, and a wrapper such as `bundle exec` leaves only the tool name.
+    pub(super) fn name_syntax(&self, executable: &Path) -> Option<&'static [char]> {
+        fn syntax(tool: &Path) -> Option<&'static [char]> {
+            match tool.file_name()?.to_str()? {
+                "cppcheck" => Some(&['"', '\\']),
+                "rubocop" => Some(&['*']),
+                _ => None,
+            }
+        }
+
+        syntax(executable)
+            .or_else(|| syntax(Path::new(self.command.first()?)))
+            .or_else(|| syntax(Path::new(self.name)))
+    }
 }
 
 impl Default for ToolSpec {
@@ -170,7 +178,6 @@ impl Default for ToolSpec {
             serial_in_repository: false,
             arguments: ToolArguments::Files,
             reads_other_sources: true,
-            name_syntax: &[],
         }
     }
 }

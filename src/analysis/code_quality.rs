@@ -8,7 +8,8 @@
 //!    behavior — *not* a failure. The CLI surfaces "no language" by simply
 //!    not including the file in the work set.
 //! 2. Empty hunks → empty result, no LLM call.
-//! 3. Build the payload with `payload::render`. `None` → empty result.
+//! 3. Build the bounded payload with `payload::render_within`. Only a
+//!    response with issues needs the set of valid line numbers.
 //! 4. Cache first. A hit is parsed exactly as a `Complete` response would
 //!    be, and the duplicate is silent — the caller's view is identical. The
 //!    explicitly live pass after cache-only preflight bypasses cache, because
@@ -31,9 +32,9 @@
 //! is a *finding* we drop; the others are *file-level failures*, because a
 //! file we did not fully understand must never be reported clean.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
-use futures::future::join_all;
 use serde_json::Value;
 
 use crate::analysis::findings::{Finding, LlmSeverity};
@@ -44,12 +45,13 @@ use crate::analysis::response_contract::{
 };
 use crate::analysis::result::{AnalysisResult, FailureReason, ProviderFailure};
 use crate::diff::hunks::Hunk;
-use crate::diff::hunks::group_by_file;
-use crate::languages;
+use crate::languages::{self, spec::LanguageSupport};
 use crate::llm::cache::Cache;
-use crate::llm::chain::{ChainError, ProviderChain};
+use crate::llm::chain::{ChainError, ProviderChain, Review};
 use crate::llm::error::LlmError;
 use crate::llm::json_parsing::Extracted;
+
+mod batch;
 
 /// The longest response value a malformed-finding reason quotes.
 ///
@@ -77,11 +79,37 @@ pub struct CodeQualityAnalyzer {
     cache_only: bool,
 }
 
-#[derive(Clone, Copy)]
-enum CacheMode {
-    Prefer,
-    Only,
-    Bypass,
+/// A validated, immutable snapshot. Only active requests and the next
+/// fresh file being admitted need to retain the rendered copy.
+struct FileReview<'a> {
+    hunks: &'a [Hunk],
+    language: &'static LanguageSupport,
+    text: String,
+}
+
+impl<'a> FileReview<'a> {
+    fn prepare(hunks: &'a [Hunk]) -> Result<Self, AnalysisResult> {
+        let first = hunks.first().ok_or_else(AnalysisResult::default)?;
+        let language = languages::detect(&first.file_path).ok_or_else(AnalysisResult::default)?;
+        let text = Self::render(language, hunks)
+            .map_err(|reason| AnalysisResult::failed(first.file_path.clone(), reason))?;
+        Ok(Self {
+            hunks,
+            language,
+            text,
+        })
+    }
+
+    fn render(language: &LanguageSupport, hunks: &[Hunk]) -> Result<String, FailureReason> {
+        match payload::render_within(language, hunks, payload::PAYLOAD_MAX_BYTES) {
+            Some(RenderOutcome::Ready(text)) => Ok(text),
+            Some(RenderOutcome::TooLarge { bytes }) => Err(FailureReason::PayloadTooLarge {
+                bytes,
+                limit: payload::PAYLOAD_MAX_BYTES,
+            }),
+            None => unreachable!("the first hunk was checked above"),
+        }
+    }
 }
 
 impl CodeQualityAnalyzer {
@@ -119,69 +147,37 @@ impl CodeQualityAnalyzer {
     /// bare `Vec<Finding>`; the failure axis is part of the return type so
     /// the caller cannot forget it.
     pub async fn analyze_file(&self, hunks: &[Hunk]) -> AnalysisResult {
-        self.analyze_files_in_mode(std::iter::once(hunks), self.configured_cache_mode())
-            .await
+        self.analyze_groups(std::iter::once(hunks)).await
     }
 
-    async fn analyze_file_in_mode(&self, hunks: &[Hunk], cache_mode: CacheMode) -> AnalysisResult {
-        // Rule 1: no language, no analysis. `languages::detect` on the
-        // first hunk's file path is enough because every hunk in `by_file`
-        // shares a path (the diff module groups by file).
-        let Some(first) = hunks.first() else {
-            return AnalysisResult::default();
-        };
-        let Some(language) = languages::detect(&first.file_path) else {
-            return AnalysisResult::default();
-        };
-
-        // Rule 3: bounded payload render. The size ceiling is enforced on the
-        // *rendered payload*, so it holds for every input mode without retaining
-        // multi-megabyte diffs in memory. Too large is a *failure*, not a skip;
-        // a file drep declined to analyze is not clean.
-        let payload = match payload::render_within(language, hunks, payload::PAYLOAD_MAX_BYTES) {
-            None => return AnalysisResult::default(),
-            Some(RenderOutcome::TooLarge { bytes }) => {
-                return AnalysisResult::failed(
-                    first.file_path.clone(),
-                    FailureReason::PayloadTooLarge {
-                        bytes,
-                        limit: payload::PAYLOAD_MAX_BYTES,
-                    },
-                );
-            }
-            Some(RenderOutcome::Ready(payload)) => payload,
-        };
-
-        let system_prompt = analysis_prompt(language);
-
-        // Rules 4, 5 and the failover loop all live in the chain: the cache is
-        // consulted per provider (a hit costs no concurrency slot, because the
-        // slot represents in-flight HTTP work), and the key comes back naming
-        // whoever answered. Computing a key here would be computing it for a
-        // provider that may not be the one that serves the file.
-        let served = match cache_mode {
-            CacheMode::Only => {
-                match self
-                    .chain
-                    .cached_json(&system_prompt, &payload.text, &self.cache)
-                {
-                    Some(served) => Ok(served),
-                    None => {
-                        return AnalysisResult::failed(
-                            first.file_path.clone(),
-                            FailureReason::CacheMiss,
-                        );
-                    }
-                }
-            }
-            CacheMode::Prefer => {
+    async fn review_file(
+        &self,
+        file: FileReview<'_>,
+        review: Option<Review<'_>>,
+    ) -> AnalysisResult {
+        let FileReview {
+            hunks,
+            language,
+            text,
+        } = file;
+        let path = &hunks[0].file_path;
+        let system = analysis_prompt(language);
+        let served = match review {
+            None => self
+                .chain
+                .cached_json(&system, &text, &self.cache)
+                .ok_or(FailureReason::CacheMiss),
+            Some(review) => {
+                // A queued miss can discard the string and recreate it from the
+                // same input without reading a changed working file.
                 self.chain
-                    .complete_json(&system_prompt, &payload.text, &self.cache)
-                    .await
-            }
-            CacheMode::Bypass => {
-                self.chain
-                    .complete_json_fresh(&system_prompt, &payload.text, &self.cache)
+                    .complete_with(
+                        &system,
+                        text,
+                        || FileReview::render(language, hunks),
+                        &self.cache,
+                        review,
+                    )
                     .await
             }
         };
@@ -192,7 +188,7 @@ impl CodeQualityAnalyzer {
             // `if let` below rather than being split across two arms, where
             // the `Complete` arm's guard could only ever be true.
             Ok(served) => {
-                let result = parse_response(&payload, &first.file_path, &served.extracted);
+                let result = parse_response(hunks, path, &served.extracted);
                 // Cache only a `Complete` response we fully understood. A
                 // truncated one is a prefix, and a body can be valid JSON and
                 // still schema-invalid - a missing `issues` array, a record
@@ -218,21 +214,15 @@ impl CodeQualityAnalyzer {
             // `failed_files` with every provider's reason. The detail is kept
             // rather than discarded, so the CLI can render a line the user can
             // act on.
-            Err(err) => AnalysisResult::failed(first.file_path.clone(), chain_failure_reason(err)),
+            Err(err) => AnalysisResult::failed(path.clone(), err),
         }
     }
 
-    /// Analyze many files concurrently, bounded by the limiter.
-    ///
-    /// Each entry of `by_file` is one file's hunks; the limiter bounds the
-    /// in-flight requests, so we spawn them all and let it queue. The
-    /// per-file results are merged with [`AnalysisResult::merge`].
+    /// Analyze files and merge results in input order. Live-capable reviews
+    /// run concurrently under the provider limiter. Cache-only reads are
+    /// synchronous and need just one review future at a time.
     pub async fn analyze_files(&self, by_file: &[Vec<Hunk>]) -> AnalysisResult {
-        self.analyze_files_in_mode(
-            by_file.iter().map(Vec::as_slice),
-            self.configured_cache_mode(),
-        )
-        .await
+        self.analyze_groups(by_file.iter().map(Vec::as_slice)).await
     }
 
     /// Analyze selected cache misses without rebuilding the provider chain.
@@ -242,63 +232,8 @@ impl CodeQualityAnalyzer {
     /// diagnostics, so another process cannot populate an entry between the
     /// preflight and this call and make a cached verdict count as fresh.
     pub async fn analyze_files_live(&self, by_file: &[&[Hunk]]) -> AnalysisResult {
-        self.analyze_files_in_mode(by_file.iter().copied(), CacheMode::Bypass)
-            .await
+        self.analyze_fresh_groups(by_file).await
     }
-
-    fn configured_cache_mode(&self) -> CacheMode {
-        if self.cache_only {
-            CacheMode::Only
-        } else {
-            CacheMode::Prefer
-        }
-    }
-
-    async fn analyze_files_in_mode<'a>(
-        &self,
-        by_file: impl IntoIterator<Item = &'a [Hunk]>,
-        cache_mode: CacheMode,
-    ) -> AnalysisResult {
-        let groups: Vec<HunkGroup<'a>> = by_file.into_iter().flat_map(partition_hunks).collect();
-        let futures = groups
-            .iter()
-            .map(|group| self.analyze_file_in_mode(group.as_slice(), cache_mode));
-        let results = join_all(futures).await;
-        let mut merged = AnalysisResult::default();
-        for result in results {
-            merged.merge(result);
-        }
-        merged
-    }
-}
-
-/// A correctly grouped borrowed slice, or owned groups recovered from a mixed one.
-enum HunkGroup<'a> {
-    Borrowed(&'a [Hunk]),
-    Owned(Vec<Hunk>),
-}
-
-impl HunkGroup<'_> {
-    fn as_slice(&self) -> &[Hunk] {
-        match self {
-            Self::Borrowed(hunks) => hunks,
-            Self::Owned(hunks) => hunks,
-        }
-    }
-}
-
-/// Preserve the zero-copy normal path and partition only malformed input.
-fn partition_hunks(hunks: &[Hunk]) -> Vec<HunkGroup<'_>> {
-    let mixed = hunks
-        .first()
-        .is_some_and(|first| hunks.iter().any(|hunk| hunk.file_path != first.file_path));
-    if !mixed {
-        return vec![HunkGroup::Borrowed(hunks)];
-    }
-    group_by_file(hunks.iter().cloned())
-        .into_iter()
-        .map(HunkGroup::Owned)
-        .collect()
 }
 
 /// Map an `LlmError` to the failure reason the caller carries in
@@ -340,26 +275,28 @@ pub(crate) fn into_failure_reason(err: LlmError) -> FailureReason {
 /// stopped at the head by a 401 produces one attempt, and collapsing it would
 /// discard the provider index and the model name just as the user is asking
 /// "I configured a fallback - why didn't it run?".
-fn chain_failure_reason(err: ChainError) -> FailureReason {
-    let mut attempts = err.attempts;
-    if err.chain_len == 1
-        && let Some(only) = attempts.pop()
-    {
-        // Move the attempt out so the error string is not cloned on the
-        // overwhelmingly common one-provider path.
-        return into_failure_reason(only.error);
+impl From<ChainError> for FailureReason {
+    fn from(err: ChainError) -> Self {
+        let mut attempts = err.attempts;
+        if err.chain_len == 1
+            && let Some(only) = attempts.pop()
+        {
+            // Move the attempt out so the error string is not cloned on the
+            // overwhelmingly common one-provider path.
+            return into_failure_reason(only.error);
+        }
+        FailureReason::ChainFailed(
+            attempts
+                .into_iter()
+                .map(|attempt| ProviderFailure {
+                    provider: attempt.provider,
+                    model: attempt.model,
+                    reason: into_failure_reason(attempt.error),
+                    skipped: attempt.skipped,
+                })
+                .collect(),
+        )
     }
-    FailureReason::ChainFailed(
-        attempts
-            .into_iter()
-            .map(|attempt| ProviderFailure {
-                provider: attempt.provider,
-                model: attempt.model,
-                reason: into_failure_reason(attempt.error),
-                skipped: attempt.skipped,
-            })
-            .collect(),
-    )
 }
 
 /// Turn an `Extracted` value into an [`AnalysisResult`].
@@ -373,11 +310,7 @@ fn chain_failure_reason(err: ChainError) -> FailureReason {
 /// which let `(Extracted::Truncated(v), false)` compile and report a
 /// truncated file as clean - the single outcome this module exists to
 /// prevent, resting on four call sites agreeing by convention.
-fn parse_response(
-    payload: &payload::Payload,
-    file_path: &Path,
-    extracted: &Extracted,
-) -> AnalysisResult {
+fn parse_response(hunks: &[Hunk], file_path: &Path, extracted: &Extracted) -> AnalysisResult {
     let mut result = AnalysisResult::default();
 
     let (value, truncated) = match extracted {
@@ -402,15 +335,17 @@ fn parse_response(
         return result;
     };
 
-    // Every finding carries the same path string. Allocate it only once the
-    // response has an issues array; the missing-array failure above does not
-    // need it.
-    let path_string = file_path.to_string_lossy().into_owned();
+    let path_string = file_path.to_string_lossy();
+    let valid_lines = if issues.is_empty() {
+        BTreeSet::new()
+    } else {
+        payload::valid_lines(hunks)
+    };
     let mut failure = truncated.then_some(FailureReason::Truncated);
 
     // `issues: []` is a legitimate clean result: empty findings, no failure.
     for issue in issues {
-        match parse_issue(issue, payload, &path_string) {
+        match parse_issue(issue, &valid_lines, &path_string) {
             IssueOutcome::Finding(finding) => result.findings.push(finding),
             IssueOutcome::Dropped => result.dropped_out_of_range += 1,
             // Do not return early: a malformed record in the middle of an
@@ -450,7 +385,7 @@ fn parse_response(
 ///   field, non-integer `line`). The caller adds the file to
 ///   `failed_files`. We cannot know what the record meant, so we
 ///   cannot trust the rest of the response either.
-fn parse_issue(issue: &Value, payload: &payload::Payload, file_path: &str) -> IssueOutcome {
+fn parse_issue(issue: &Value, valid_lines: &BTreeSet<u32>, file_path: &str) -> IssueOutcome {
     // `line` must be a positive integer. A missing field, a string,
     // a float, or a non-positive number are all malformed.
     let Some(line) = issue.get(LINE).and_then(Value::as_u64) else {
@@ -532,7 +467,7 @@ fn parse_issue(issue: &Value, payload: &payload::Payload, file_path: &str) -> Is
     // counted, never clamped onto the nearest valid line, which would attach a
     // real-looking finding to arbitrary code. Pinned by
     // `out_of_range_line_is_dropped_not_clamped`.
-    if !payload.valid_lines.contains(&line) {
+    if !valid_lines.contains(&line) {
         return IssueOutcome::Dropped;
     }
 
@@ -557,21 +492,4 @@ enum IssueOutcome {
     Dropped,
     /// An unparseable record, with a reason naming what was wrong.
     Malformed(String),
-}
-
-#[cfg(test)]
-mod partition_tests {
-    use super::{HunkGroup, partition_hunks};
-    use crate::diff::hunks::Hunk;
-    use std::path::PathBuf;
-
-    #[test]
-    fn already_grouped_hunks_remain_borrowed() {
-        let hunks = [Hunk::whole_file(PathBuf::from("same.rs"), "one\ntwo\n")];
-        let groups = partition_hunks(&hunks);
-        let [HunkGroup::Borrowed(group)] = groups.as_slice() else {
-            panic!("an already-grouped slice must stay on the zero-copy path");
-        };
-        assert!(std::ptr::eq(group.as_ptr(), hunks.as_ptr()));
-    }
 }

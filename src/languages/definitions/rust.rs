@@ -24,7 +24,6 @@ pub static CLIPPY: ToolSpec = ToolSpec {
     // with "unexpected argument". See `ToolArguments::Project`.
     arguments: ToolArguments::Project,
     reads_other_sources: true,
-    name_syntax: &[],
 };
 
 /// Rust language entry.

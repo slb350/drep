@@ -74,7 +74,7 @@ async fn excludes_a_staged_non_target_file() {
 async fn works_on_a_repo_with_no_commits_yet() {
     // Git's `diff --cached` compares with the empty tree before the first
     // commit. This must keep the first staged file visible to the gate.
-    let repo = GitRepo::init_no_commits().await;
+    let repo = GitRepo::init_no_commits();
     let root = repo.root();
 
     fs::write(root.join("first.rs"), "").expect("write");

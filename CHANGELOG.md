@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.2.4] - 2026-12-29
+
 ### Changed
 
 - Refresh the Rust 1.88-compatible lockfile with no advisory behind any move:
@@ -26,6 +28,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   clean, which hid an out-of-bounds write, and `e*[v].rb` beside `ev.rb` did the
   same to RuboCop 1.93.0. Such a file now makes that tool's run unavailable,
   naming the file and the character, and `check` exits 2 until it is renamed.
+
+### Performance
+
+- Staged and branch checks reuse configuration lookups across files that
+  share a directory and index conflicting paths by their parent directory.
+- Large checks use less memory during cache preflight and while waiting for
+  provider capacity. A slow fallback can keep reviewing one file while the
+  primary takes the next. Findings still follow input order.
+- `lint-docs` skips unnecessary HTML and link scans on ordinary prose.
+  Unmatched brackets and unclosed HTML blocks no longer trigger repeated
+  searches through the remaining text.
+
+### Fixed
+
+- The provider chain now rejects concurrency limits that would stall requests
+  or panic during setup, including limits supplied directly by library callers.
+  `doctor` reports these invalid limits after applying site policy.
 
 ## [3.2.3] - 2026-12-26
 
@@ -1994,7 +2013,8 @@ LLM for review, and gates commits and pushes on the result. That is all it does.
 - Python, JavaScript, TypeScript, Go and Rust are all first-class. Adding a
   language is an entry in one table.
 
-[Unreleased]: https://github.com/slb350/drep/compare/v3.2.3...HEAD
+[Unreleased]: https://github.com/slb350/drep/compare/v3.2.4...HEAD
+[3.2.4]: https://github.com/slb350/drep/compare/v3.2.3...v3.2.4
 [3.2.3]: https://github.com/slb350/drep/compare/v3.2.2...v3.2.3
 [3.2.2]: https://github.com/slb350/drep/compare/v3.2.1...v3.2.2
 [3.2.1]: https://github.com/slb350/drep/compare/v3.2.0...v3.2.1

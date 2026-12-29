@@ -41,7 +41,7 @@ pub(crate) use ancestry::absolute;
 pub(crate) use ancestry::ancestors_within;
 pub(crate) use ancestry::lexically_normal;
 pub use markers::is_configured;
-pub(crate) use markers::{ConfigCache, configured_marker, marker_names_path};
+pub(crate) use markers::{ConfigCache, configured_marker, marker_glob_extension};
 pub(crate) use narrow::joined_reported;
 use narrow::retain_requested;
 
@@ -271,7 +271,8 @@ pub(crate) async fn run_tool_at(
     };
 
     let mut args: Vec<String> = Vec::with_capacity(spec.command.len() + files.len() + 2);
-    args.extend(spec.command[1..].iter().map(|s| (*s).to_owned()));
+    // A local executable can resolve even when the caller supplied no command.
+    args.extend(spec.command.iter().skip(1).map(|s| (*s).to_owned()));
     // A tool that will not look for its own config gets handed the one
     // `config_files` found - through the same lookup that decided the tool was
     // configured at all, so the two cannot disagree about what counts.
@@ -285,7 +286,7 @@ pub(crate) async fn run_tool_at(
     let mut directories = Vec::new();
     match spec.arguments {
         ToolArguments::Files => {
-            if let Some((file, syntax)) = name_syntax_in(spec, files) {
+            if let Some((file, syntax)) = name_syntax_in(spec, &executable, files) {
                 return ToolOutcome::unavailable(
                     spec,
                     format!(
@@ -501,9 +502,14 @@ fn file_arguments(files: &[String]) -> impl Iterator<Item = String> + '_ {
 /// The first of `files` whose name holds a character in [`ToolSpec::name_syntax`], with that character.
 ///
 /// Such a file cannot be handed to the tool at all: the tool would rewrite the name and check another file, or none, and exit clean.
-fn name_syntax_in<'a>(spec: &ToolSpec, files: &'a [String]) -> Option<(&'a str, char)> {
+fn name_syntax_in<'a>(
+    spec: &ToolSpec,
+    executable: &Path,
+    files: &'a [String],
+) -> Option<(&'a str, char)> {
+    let syntax_chars = spec.name_syntax(executable)?;
     files.iter().find_map(|file| {
-        let syntax = file.chars().find(|c| spec.name_syntax.contains(c))?;
+        let syntax = file.chars().find(|c| syntax_chars.contains(c))?;
         Some((file.as_str(), syntax))
     })
 }
