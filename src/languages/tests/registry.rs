@@ -444,11 +444,7 @@ fn file_name_rules_follow_the_command_even_with_a_custom_label() {
         command: &["/opt/bin/cppcheck"],
         ..spec::ToolSpec::default()
     };
-    let shim = Path::new("shim");
-    assert_eq!(
-        tool.name_syntax(shim),
-        definitions::CPPCHECK.name_syntax(shim)
-    );
+    assert_eq!(tool.name_syntax(Path::new("shim")), Some(&['"', '\\'][..]));
 }
 
 /// The formats that skip unrecognised input are exactly the three whose tools
