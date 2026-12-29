@@ -5,6 +5,7 @@ use crate::languages::definitions;
 use crate::languages::spec;
 use crate::languages::{all_languages, source_extensions, vendored_dirs};
 use std::collections::BTreeSet;
+use std::path::Path;
 
 #[test]
 fn tsc_stream_is_stdout_go_vet_stream_is_stderr() {
@@ -425,7 +426,7 @@ fn every_registered_entry_is_well_formed() {
 fn name_syntax_is_declared_exactly_where_a_tool_rewrites_a_file_argument() {
     let mut declared = std::collections::BTreeMap::new();
     for tool in all_languages().iter().flat_map(|lang| lang.tools) {
-        if let Some(syntax) = tool.name_syntax() {
+        if let Some(syntax) = tool.name_syntax(Path::new(tool.command[0])) {
             assert_eq!(tool.arguments, spec::ToolArguments::Files, "{}", tool.name);
             declared.insert(tool.name, syntax);
         }
@@ -443,7 +444,11 @@ fn file_name_rules_follow_the_command_even_with_a_custom_label() {
         command: &["/opt/bin/cppcheck"],
         ..spec::ToolSpec::default()
     };
-    assert_eq!(tool.name_syntax(), definitions::CPPCHECK.name_syntax());
+    let shim = Path::new("shim");
+    assert_eq!(
+        tool.name_syntax(shim),
+        definitions::CPPCHECK.name_syntax(shim)
+    );
 }
 
 /// The formats that skip unrecognised input are exactly the three whose tools

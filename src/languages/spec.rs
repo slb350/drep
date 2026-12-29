@@ -10,6 +10,8 @@
 //!   prompt - which is why adding a language here is a data change, not a
 //!   refactor.
 
+use std::path::Path;
+
 pub const DEFAULT_TOOL_TIMEOUT_SECS: u64 = 120;
 
 /// How to parse the tool's diagnostics into findings.
@@ -87,7 +89,8 @@ pub enum ToolArguments {
 /// A deterministic checker for one language.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ToolSpec {
-    /// Tool name, used in logs and finding provenance.
+    /// Tool name, used in logs and finding provenance. Keep the registered
+    /// name when wrapping a command to preserve its file argument checks.
     pub name: &'static str,
     /// argv to run, minus the files. The first element is resolved against `local_paths` before PATH.
     pub command: &'static [&'static str],
@@ -142,16 +145,20 @@ pub struct ToolSpec {
 }
 
 impl ToolSpec {
-    /// Characters the configured command rewrites in file arguments. Use the
-    /// executable name so a local path or a different display name preserves
-    /// the check. Other tools need no file name scan.
-    pub(super) fn name_syntax(&self) -> Option<&'static [char]> {
-        let command = std::path::Path::new(self.command.first()?);
-        match command.file_name()?.to_str()? {
-            "cppcheck" => Some(&['"', '\\']),
-            "rubocop" => Some(&['*']),
-            _ => None,
+    /// Prefer the selected executable. A local shim may hide the configured
+    /// command, and a wrapper such as `bundle exec` leaves only the tool name.
+    pub(super) fn name_syntax(&self, executable: &Path) -> Option<&'static [char]> {
+        fn syntax(tool: &Path) -> Option<&'static [char]> {
+            match tool.file_name()?.to_str()? {
+                "cppcheck" => Some(&['"', '\\']),
+                "rubocop" => Some(&['*']),
+                _ => None,
+            }
         }
+
+        syntax(executable)
+            .or_else(|| syntax(Path::new(self.command.first()?)))
+            .or_else(|| syntax(Path::new(self.name)))
     }
 }
 

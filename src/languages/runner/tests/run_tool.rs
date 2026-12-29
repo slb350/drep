@@ -269,7 +269,28 @@ async fn a_filename_a_tool_would_read_as_an_instruction_is_passed_as_a_path() {
 async fn a_file_name_its_tool_would_rewrite_is_refused_rather_than_handed_over() {
     use crate::languages::definitions::{CPPCHECK, RUBOCOP};
 
+    let bundled = ToolSpec {
+        command: &["bundle", "exec", "rubocop"],
+        ..RUBOCOP.clone()
+    };
+    let wrapped = ToolSpec {
+        command: &["project-cppcheck"],
+        ..CPPCHECK.clone()
+    };
+    let unnamed = ToolSpec {
+        command: &[""],
+        ..RUBOCOP.clone()
+    };
+    let local_only = ToolSpec {
+        command: &[],
+        ..RUBOCOP.clone()
+    };
     for (registered, file, refused) in [
+        (&unnamed, "lib/*.rb", Some('*')),
+        (&local_only, "lib/*.rb", Some('*')),
+        (&local_only, "lib/file.rb", None),
+        (&bundled, "lib/e*[v].rb", Some('*')),
+        (&wrapped, "src\\evil.c", Some('\\')),
         (&CPPCHECK, "ev\"il.c", Some('"')),
         (&CPPCHECK, "src\\evil.c", Some('\\')),
         (&CPPCHECK, "e*[v].c", None),
@@ -301,6 +322,25 @@ async fn a_file_name_its_tool_would_rewrite_is_refused_rather_than_handed_over()
             assert_eq!(argv.last().map(String::as_str), Some(file), "{file}");
         }
     }
+}
+
+#[tokio::test]
+async fn a_local_executable_keeps_its_file_rules_under_a_custom_label() {
+    let dir = TempDir::new().unwrap();
+    let log = install_argv_logging_stub(dir.path(), "rubocop");
+    let tool = ToolSpec {
+        name: "project checker",
+        command: &[],
+        local_paths: &["rubocop"],
+        config_files: &["marker"],
+        ..ToolSpec::default()
+    };
+
+    let result = run_tool(&tool, dir.path(), &["lib/*.rb".to_owned()]).await;
+
+    assert_eq!(result.status, ToolStatus::Unavailable);
+    assert!(result.detail.contains("lib/*.rb"));
+    assert!(logged_argv(&log).is_empty());
 }
 
 // ---- run_tool: config_flag ----
