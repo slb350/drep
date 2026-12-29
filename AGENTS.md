@@ -40,6 +40,14 @@ cargo build --release                       # the git hooks run ./target/release
 ./target/release/drep lint-docs --fail-on error
 ```
 
+For `offload` workers that separate Cargo's build and target directories,
+point the CLI tests at the binary from the same job. The launcher expands
+`{job}` to the isolated checkout. Keep the normal local and CI commands above.
+
+```sh
+offload cargo test --locked --all-targets --all-features --config 'env.CARGO_BIN_EXE_drep="{job}/target/debug/drep"'
+```
+
 Distribution, when `dist-workspace.toml` changes:
 
 ```sh
