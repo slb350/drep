@@ -11,6 +11,7 @@ rust-version = "1.88"
 description = "A local commit gate: runs the linters your repo configures, and sends changed code to an LLM for review"
 license = "MIT"
 repository = "https://github.com/slb350/drep"
+homepage = "https://drep-ai.org"
 readme = "README.md"
 keywords = ["code-review", "linter", "pre-commit", "llm", "static-analysis"]
 categories = ["command-line-utilities", "development-tools"]
