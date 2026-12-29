@@ -40,7 +40,7 @@ async fn staged_hunks_reports_a_real_line_number_for_a_modified_staged_file() {
 async fn staged_hunks_works_on_a_repo_with_no_commits_yet() {
     // Git's `diff --cached` compares with the empty tree before the first
     // commit. The gate must still see the first staged hunk.
-    let repo = GitRepo::init_no_commits().await;
+    let repo = GitRepo::init_no_commits();
     let root = repo.root();
 
     fs::write(root.join("first.rs"), "alpha\nbeta\ngamma\n").expect("write");
@@ -178,7 +178,7 @@ async fn staged_hunks_requests_at_least_fifteen_context_lines() {
 /// being replaced by any fallback: without it, ignoring `tip` would pass.
 #[tokio::test]
 async fn hunks_between_reports_plainly_when_the_repo_has_no_commits() {
-    let repo = GitRepo::init_no_commits().await;
+    let repo = GitRepo::init_no_commits();
     let root = repo.root();
 
     let err = crate::diff::hunks_between(root, EMPTY_TREE_SHA, None, files::is_scan_target)

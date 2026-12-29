@@ -41,7 +41,7 @@ pub(crate) use ancestry::absolute;
 pub(crate) use ancestry::ancestors_within;
 pub(crate) use ancestry::lexically_normal;
 pub use markers::is_configured;
-pub(crate) use markers::{ConfigCache, configured_marker, marker_names_path};
+pub(crate) use markers::{ConfigCache, configured_marker, marker_glob_extension};
 pub(crate) use narrow::joined_reported;
 use narrow::retain_requested;
 

@@ -161,3 +161,11 @@ fn per_line_checks_report_the_right_line_number() {
         assert_eq!(lines, vec![3], "{}", check.as_str());
     }
 }
+
+#[test]
+fn multibyte_prose_preserves_scalar_columns_and_heading_whitespace() {
+    let text = "##\u{2003}title\n###\u{2003}\nélan🚀\tword\n#🚀\n";
+    fires_once_at(text, Check::EmptyHeading, 2, 1);
+    fires_once_at(text, Check::TabCharacter, 3, 6);
+    fires_once_at(text, Check::MissingSpaceAfterHeading, 4, 2);
+}

@@ -85,7 +85,11 @@ fn ends_with_ignore_ascii_case(value: &str, suffix: &str) -> bool {
 /// respects a project's policy and one that simply skips a directory named
 /// `build`.
 pub fn walk_targets(root: &Path, predicate: fn(&Path) -> bool) -> Vec<PathBuf> {
-    let walker = WalkBuilder::new(root)
+    target_entries(root, predicate).collect()
+}
+
+fn target_entries(root: &Path, predicate: fn(&Path) -> bool) -> impl Iterator<Item = PathBuf> {
+    WalkBuilder::new(root)
         .hidden(false)
         .git_ignore(true)
         .git_global(false)
@@ -103,19 +107,11 @@ pub fn walk_targets(root: &Path, predicate: fn(&Path) -> bool) -> Vec<PathBuf> {
             }
             true
         })
-        .build();
-
-    let mut found = Vec::new();
-    for result in walker {
-        let Ok(entry) = result else { continue };
-        if entry.file_type().is_some_and(|ft| ft.is_file()) {
-            let path = entry.path();
-            if predicate(path) {
-                found.push(path.to_path_buf());
-            }
-        }
-    }
-    found
+        .build()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_some_and(|ft| ft.is_file()))
+        .map(DirEntry::into_path)
+        .filter(move |path| predicate(path))
 }
 
 /// Expand a list of explicit paths (files and/or directories) into a sorted,
@@ -173,7 +169,7 @@ fn expand(paths: &[PathBuf], predicate: fn(&Path) -> bool) -> Expansion {
         let verdict = match std::fs::metadata(named) {
             Err(_) => Some(Rejected::Missing),
             Ok(meta) if meta.is_dir() => {
-                targets.extend(walk_targets(named, predicate));
+                targets.extend(target_entries(named, predicate));
                 None
             }
             Ok(meta) if meta.is_file() && predicate(named) => {

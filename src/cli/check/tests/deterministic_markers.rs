@@ -322,3 +322,83 @@ async fn an_uncommitted_marker_beside_the_files_directory_does_not_fail_it() {
         "a marker outside the file's ancestry must not fail it, got {failures:?}"
     );
 }
+
+#[tokio::test]
+async fn sibling_packages_share_only_ancestor_markers_and_keep_git_names_sorted() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let files = ["a/b/app.ts", "a/c/app.ts", "d/app.ts", "a/c/App.cs"].map(PathBuf::from);
+    std::fs::create_dir_all(root.join("a/b")).unwrap();
+    std::os::unix::fs::symlink("../../deleted", root.join("a/b/.eslintrc")).unwrap();
+    let mut work = work_for(&files);
+    work.uncommitted = [
+        "deleted",
+        "a/c/Project.CSPROJ ",
+        "a/b/unrelated.txt",
+        "a/c/.eslintrc",
+    ]
+    .map(PathBuf::from)
+    .into();
+    work.index_only = ["a/eslint.config.js", "a/c/tsconfig.json"]
+        .map(PathBuf::from)
+        .into();
+    let (_, failures, _) = deterministic::run(&work, root).await;
+    let refused = |index: usize| match &failures[&files[index]] {
+        FailureReason::UncommittedChanges { tool, paths } => (tool.as_str(), paths.as_slice()),
+        other => panic!("expected a config refusal, got {other:?}"),
+    };
+    assert_eq!(
+        refused(0),
+        (
+            "eslint",
+            ["a/eslint.config.js", "deleted"]
+                .map(PathBuf::from)
+                .as_slice()
+        )
+    );
+    assert_eq!(
+        refused(1),
+        (
+            "eslint",
+            ["a/c/.eslintrc", "a/eslint.config.js"]
+                .map(PathBuf::from)
+                .as_slice()
+        )
+    );
+    assert!(!failures.contains_key(&files[2]));
+    assert_eq!(refused(3).1, &[PathBuf::from("a/c/Project.CSPROJ ")]);
+}
+
+/// Branch mode can report an index-only marker again as a staged
+/// difference against the tip. Preserve the evidence from both sources,
+/// while a second link to the same change must not add another entry.
+#[tokio::test]
+async fn branch_marker_evidence_is_once_per_source_even_through_multiple_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = PathBuf::from("app.py");
+    for link in [".ruff.toml", "ruff.toml"] {
+        std::os::unix::fs::symlink("config", dir.path().join(link)).unwrap();
+    }
+    let mut work = work_for(std::slice::from_ref(&file));
+    work.uncommitted.insert(PathBuf::from("config"));
+    work.index_only = work.uncommitted.clone();
+    let (_, failures, _) = deterministic::run(&work, dir.path()).await;
+    let FailureReason::UncommittedChanges { paths, .. } = &failures[&file] else {
+        panic!("expected config refusal");
+    };
+    assert_eq!(paths, &["config", "config"].map(PathBuf::from));
+}
+
+#[tokio::test]
+async fn uncommitted_globs_match_only_projects_in_the_files_ancestry() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("src/App.cs");
+    let changes = ["src/notes.txt", "other/Widget.csproj", "src/sub/App.csproj"];
+    assert_eq!(index_only_refusal(dir.path(), &file, &changes).await, None);
+    let markers = ["Other.csproj\t", "src/Widget.CSPROJ", "src/Widget.csproj"];
+    let all = [changes, markers].concat();
+    assert_eq!(
+        index_only_refusal(dir.path(), &file, &all).await,
+        Some(markers.map(PathBuf::from).to_vec())
+    );
+}

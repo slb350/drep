@@ -187,3 +187,46 @@ async fn a_payload_under_the_ceiling_is_still_sent() {
         "a payload under the ceiling must reach the endpoint"
     );
 }
+
+#[tokio::test]
+async fn fresh_oversize_input_still_reports_its_size_after_demotion() {
+    let server = crate::test_support::server_failing_with(401).await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let normal = added_lines_hunk("src/small.py", 1);
+    let over = hunks_rendering_to_exactly("src/over.py", PAYLOAD_MAX_BYTES + 1);
+    analyzer.analyze_files_live(&[&normal]).await;
+    assert!(analyzer.chain().providers()[0].is_down());
+    let result = analyzer.analyze_files_live(&[&over]).await;
+    assert_eq!(
+        result.failed_files.get(Path::new("src/over.py")),
+        Some(&FailureReason::PayloadTooLarge {
+            bytes: PAYLOAD_MAX_BYTES + 1,
+            limit: PAYLOAD_MAX_BYTES,
+        })
+    );
+    assert_eq!(request_count(&server).await, 1);
+}
+
+#[tokio::test]
+async fn invalid_fresh_files_need_no_provider_permit() {
+    let server = MockServer::start().await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let limiter = analyzer.chain().providers()[0].limiter();
+    let mut held = Vec::new();
+    for _ in 0..limiter.available() {
+        held.push(limiter.acquire().await);
+    }
+    let ignored = added_lines_hunk("src/ignore.txt", 1);
+    let over = hunks_rendering_to_exactly("src/over.py", PAYLOAD_MAX_BYTES + 1);
+    let groups: &[&[Hunk]] = &[&[], &ignored, &over];
+    let mut review = std::pin::pin!(analyzer.analyze_files_live(groups));
+    let std::task::Poll::Ready(result) = futures::poll!(review.as_mut()) else {
+        panic!("empty, unsupported and oversized inputs cannot use a permit");
+    };
+    assert_eq!(result.failed_files.len(), 1);
+    assert!(matches!(
+        result.failed_files.get(Path::new("src/over.py")),
+        Some(FailureReason::PayloadTooLarge { .. })
+    ));
+    assert_eq!(request_count(&server).await, 0);
+}

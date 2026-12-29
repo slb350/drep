@@ -173,11 +173,10 @@ impl Cache {
         // field is absent and the server picks - so it gets a sentinel that no
         // formatted float can collide with, rather than being folded onto some
         // stand-in value.
-        let temp_str = match temperature {
-            Some(value) => format!("{value:?}"),
-            None => "unset".to_string(),
-        };
-        write_field(&mut hasher, temp_str.as_bytes());
+        match temperature {
+            Some(value) => write_field(&mut hasher, format!("{value:?}").as_bytes()),
+            None => write_field(&mut hasher, b"unset"),
+        }
         CacheKey(hasher.finalize().to_hex().to_string())
     }
 
@@ -321,7 +320,10 @@ impl Cache {
         // blake3::Hash::to_hex always produces 64 ASCII hex chars, so the
         // `..2` slice is safe by construction.
         let shard = &hex[..2];
-        self.root.join(shard).join(format!("{hex}.json"))
+        let mut path = self.root.join(shard);
+        path.push(hex);
+        path.set_extension("json");
+        path
     }
 
     /// Walk every entry under `root` and return its shard table plus

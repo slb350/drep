@@ -252,3 +252,53 @@ async fn a_request_level_4xx_still_does_not_reach_the_fallback() {
         .expect_err("the 400 fails the file");
     assert_eq!(request_count(&healthy).await, 0);
 }
+
+/// Admission follows the same remembered failures as a live request. A
+/// rejected credential must finish even while the fallback is saturated.
+#[tokio::test]
+async fn fresh_admission_waits_only_for_a_reachable_provider() {
+    use crate::llm::chain::Review;
+    use crate::llm::error::LlmError;
+
+    let head = server_returning_json().await;
+    let fallback = server_returning_json().await;
+    for status in [401, 500] {
+        let mut tail = cfg_for(&fallback, "b", 1);
+        tail.max_concurrent = 1;
+        let chain = fast_retry_chain(&[cfg_for(&head, "a", 1), tail]);
+        let providers = chain.providers();
+        providers[0].mark_down(LlmError::Transport {
+            status: Some(status),
+            message: String::new(),
+        });
+        let limiter = providers[1].limiter();
+        let held = limiter.acquire().await;
+        let mut admission = std::pin::pin!(chain.admit_fresh());
+        if status == 401 {
+            assert!(matches!(
+                futures::poll!(admission.as_mut()),
+                std::task::Poll::Ready(Review::Fresh)
+            ));
+        } else {
+            assert!(futures::poll!(admission.as_mut()).is_pending());
+            drop(held);
+            let review = admission.await;
+            assert_eq!(limiter.available(), 0);
+            let (cache, _dir) = temp_cache();
+            let served = chain
+                .complete_with(
+                    SYSTEM,
+                    CONTENT,
+                    || Ok::<_, crate::llm::chain::ChainError>(CONTENT),
+                    &cache,
+                    review,
+                )
+                .await
+                .unwrap();
+            assert_eq!(served.provider, 1);
+            assert_eq!(limiter.available(), 1);
+        }
+    }
+    assert_eq!(request_count(&head).await, 0);
+    assert_eq!(request_count(&fallback).await, 1);
+}

@@ -30,7 +30,7 @@ pub fn is_configured(spec: &ToolSpec, root: &Path) -> bool {
 pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> {
     let mut entries: Option<Vec<OsString>> = None;
     for name in spec.config_files {
-        let Some(extension) = name.strip_prefix("*.") else {
+        let Some(extension) = marker_glob_extension(name) else {
             if root.join(name).exists() {
                 return Some((*name).to_owned());
             }
@@ -62,12 +62,9 @@ pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> 
     None
 }
 
-/// Whether `path` is what the marker `name` names in `workspace`: a `*.ext` marker any file directly in `workspace` with that extension, whatever its case, and any other marker the one path it spells there.
-pub(crate) fn marker_names_path(workspace: &Path, name: &str, path: &Path) -> bool {
-    match name.strip_prefix("*.") {
-        Some(extension) => path.parent() == Some(workspace) && matches_extension(path, extension),
-        None => path == workspace.join(name),
-    }
+/// The only marker pattern is a filename extension. Other names are literal.
+pub(crate) fn marker_glob_extension(name: &str) -> Option<&str> {
+    name.strip_prefix("*.")
 }
 
 /// Per-run nearest workspace, including misses, by marker list and directory.

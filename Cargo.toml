@@ -51,6 +51,8 @@ anyhow = "1.0"
 clap = { version = "4.6", features = ["derive"] }
 # Deterministic tool output parsing and asynchronous process execution.
 regex = "1.13"
+# Format review line numbers in a stack buffer.
+itoa = "1"
 # A version floor as well as a use: `^1.0` also admitted the versions two
 # advisories name for 1.0.156 - RUSTSEC-2026-0649 (deserializing `RawValue` from
 # a `Map` skips JSON validation, `>=1.0.131`) and RUSTSEC-2026-0650 (parsing a

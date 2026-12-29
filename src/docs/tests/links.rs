@@ -379,3 +379,17 @@ fn link_checks_report_the_right_line_number() {
     let content = "clean\n\n[broken](\n";
     fires_once_at(content, Check::LinkSyntaxInvalid, 3, 1);
 }
+
+#[test]
+fn nested_badges_and_overlapping_link_candidates_keep_leftmost_precedence() {
+    // The first destination ends at the first ')'. Its contents cannot
+    // start another link that would hide the following URL.
+    let line = "[a](b[c](d) https://e";
+    fires_once_at(line, Check::BareUrl, 1, 13);
+    silent(line, Check::LinkSyntaxInvalid);
+    silent("[a[b][c]](https://e) [d](e)", Check::BareUrl);
+    let invalid = format!("{}](https://e)", "[".repeat(128));
+    let issues = of_kind(&invalid, Check::LinkSyntaxInvalid);
+    assert!(issues[0].message.contains("127 `[` against 0 `]`"));
+    silent(&invalid, Check::BareUrl);
+}

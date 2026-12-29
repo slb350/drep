@@ -12,7 +12,7 @@ async fn acquire_reduces_and_drop_restores_availability() {
     {
         let _first = limiter.acquire().await;
         assert_eq!(limiter.available(), 4);
-        let _second = limiter.acquire().await;
+        let _second = limiter.try_acquire().expect("a free permit");
         assert_eq!(limiter.available(), 3);
     }
     assert_eq!(limiter.available(), 5);
@@ -23,6 +23,7 @@ async fn clones_share_capacity_and_wait_for_a_released_permit() {
     let limiter = Limiter::new(1);
     let peer = limiter.clone();
     let held = limiter.acquire().await;
+    assert!(peer.try_acquire().is_none());
     let mut waiting = std::pin::pin!(peer.acquire());
     assert!(futures::poll!(waiting.as_mut()).is_pending());
     drop(held);

@@ -4,26 +4,11 @@
 //! `node_modules/` or `venv/`. The tests build a temp tree with an ignored
 //! directory full of scan-target files and assert none of them leak back.
 
-use std::fs;
 use std::path::Path;
 
 use crate::files::walk_targets;
 
-/// Build a tree under `root` with the entries described by `entries`.
-///
-/// Each entry is `(relative_path, contents)`. Missing parent directories are
-/// created with `fs::create_dir_all`. Tests use this rather than `tempdir`
-/// plus ad-hoc writes so the setup is local to one function and one path
-/// spelling can be re-read.
-fn build(root: &Path, entries: &[(&str, &str)]) {
-    for (rel, body) in entries {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent).expect("create parents");
-        }
-        fs::write(&path, body).expect("write file");
-    }
-}
+use super::{build, is_scan_targetish};
 
 /// Normalise for assertion: strip the `root` prefix so paths look like what a
 /// human wrote in setup, not absolute paths under `/var/folders/.../T/`.
@@ -133,11 +118,4 @@ fn respects_a_gitignore_in_the_walked_tree() {
         vec!["keep.rs".to_owned()],
         "gitignored entries should not be returned: {found:?}"
     );
-}
-
-fn is_scan_targetish(path: &Path) -> bool {
-    matches!(
-        path.extension().and_then(|e| e.to_str()),
-        Some("rs" | "py" | "md")
-    )
 }

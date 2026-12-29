@@ -89,15 +89,19 @@ fn providers_keep_their_order_with_their_own_model_and_endpoint() {
     let first = LlmConfig {
         endpoint: Some("http://first/v1".to_owned()),
         model: Some("model-one".to_owned()),
+        max_concurrent: 1,
         ..LlmConfig::default()
     };
     let second = LlmConfig {
         endpoint: Some("http://second/v1".to_owned()),
         model: Some("model-two".to_owned()),
+        max_concurrent: 6,
         ..LlmConfig::default()
     };
 
     let chain = ProviderChain::new(&[&first, &second]).expect("chain builds");
+    assert_eq!(chain.providers()[0].limiter().available(), 1);
+    assert_eq!(chain.providers()[1].limiter().available(), 6);
     let seen: Vec<(&str, String)> = chain
         .providers()
         .iter()
@@ -123,4 +127,27 @@ fn a_fresh_chain_has_no_provider_down() {
     let chain = ProviderChain::new(&[&cfg]).expect("chain builds");
     assert!(!chain.providers()[0].is_down());
     assert_eq!(chain.providers()[0].served(), 0);
+}
+
+#[test]
+fn chain_validates_effective_concurrency_before_constructing_a_limiter() {
+    let provider = |max_concurrent| LlmConfig {
+        endpoint: Some("http://localhost:1/v1".to_owned()),
+        model: Some("a".to_owned()),
+        max_concurrent,
+        ..LlmConfig::default()
+    };
+    let valid = provider(tokio::sync::Semaphore::MAX_PERMITS);
+    ProviderChain::new(&[&valid]).expect("the largest supported limit is valid");
+    for max_concurrent in [0, tokio::sync::Semaphore::MAX_PERMITS + 1] {
+        let invalid = provider(max_concurrent);
+        let err = ProviderChain::new(&[&valid, &invalid])
+            .expect_err("invalid capacity must fail before requests are queued");
+        assert!(matches!(err, LlmError::NotConfigured(_)));
+        let message = err.to_string();
+        assert!(
+            message.contains("#2") && message.contains("max_concurrent"),
+            "{message}"
+        );
+    }
 }

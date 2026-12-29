@@ -15,7 +15,7 @@ use wiremock::ResponseTemplate;
 use super::support::{CONTENT, GOOD_JSON, SYSTEM, server_returning_json};
 use crate::config::LlmConfig;
 use crate::llm::cache::{Cache, CacheKey};
-use crate::llm::chain::ProviderChain;
+use crate::llm::chain::{ProviderChain, Review};
 use crate::llm::json_parsing::Extracted;
 use crate::test_support::{
     cfg_for, fast_retry_chain, mount_sse, request_count, server_failing_with, sse, temp_cache,
@@ -358,4 +358,85 @@ fn an_unset_temperature_keys_differently_through_the_provider() {
         provider_key(&set),
         "omitting the parameter lets the server pick, so the answers differ"
     );
+}
+
+/// Poll the queued review itself. No timers or server concurrency are involved.
+/// Both modes release the initial rendered copy before parking.
+#[tokio::test]
+async fn queued_reviews_hold_no_rendered_prompt_and_do_not_recheck_cache() {
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let server = server_returning_json().await;
+    let mut cfg = cfg_for(&server, "primary", 1);
+    cfg.max_concurrent = 1;
+    let chain = fast_retry_chain(&[cfg]);
+    let provider = &chain.providers()[0];
+
+    for consult_cache in [true, false] {
+        let (cache, _dir) = temp_cache();
+        let held = provider.limiter().acquire().await;
+        let renders = Cell::new(0);
+        let prompt: Rc<str> = CONTENT.into();
+        let render = || {
+            renders.set(renders.get() + 1);
+            Ok::<_, crate::llm::chain::ChainError>(prompt.clone())
+        };
+        let mut review = std::pin::pin!(chain.complete_with(
+            SYSTEM,
+            prompt.clone(),
+            render,
+            &cache,
+            if consult_cache {
+                Review::PreferCache
+            } else {
+                Review::Fresh
+            }
+        ));
+        assert!(futures::poll!(review.as_mut()).is_pending());
+        assert_eq!(renders.get(), 0);
+        assert_eq!(Rc::strong_count(&prompt), 1, "waiting retained the prompt");
+
+        let key = provider.cache_key(&cache, SYSTEM, CONTENT);
+        cache.put(&key, &json!({"issues":[]})).unwrap();
+        drop(held);
+        let served = review.await.unwrap();
+        assert!(
+            !served.from_cache,
+            "a later cache write must not replace a queued request"
+        );
+        assert_eq!(served.key, key);
+        assert_eq!(renders.get(), 1);
+    }
+    assert_eq!(request_count(&server).await, 2);
+}
+
+#[tokio::test]
+async fn immediate_failover_reuses_the_rendered_prompt() {
+    use std::cell::Cell;
+    let head = server_failing_with(500).await;
+    let tail = server_returning_json().await;
+    let chain = fast_retry_chain(&[cfg_for(&head, "a", 1), cfg_for(&tail, "b", 1)]);
+    let (cache, _dir) = temp_cache();
+    for _ in 0..2 {
+        let renders = Cell::new(0);
+        let render = || {
+            renders.set(renders.get() + 1);
+            Ok::<_, crate::llm::chain::ChainError>(CONTENT)
+        };
+        let served = chain
+            .complete_with(
+                SYSTEM,
+                render().unwrap(),
+                render,
+                &cache,
+                Review::PreferCache,
+            )
+            .await
+            .unwrap();
+        assert_eq!(served.provider, 1);
+        assert_eq!(renders.get(), 1);
+    }
+    assert_eq!(request_count(&head).await, 1);
+    assert_eq!(request_count(&tail).await, 2);
 }

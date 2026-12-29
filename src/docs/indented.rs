@@ -115,6 +115,13 @@ fn mark_blanks_between_code<S: AsRef<str>>(lines: &[S], fenced: &[bool], out: &m
     }
 }
 
+/// Strip the indentation allowed before a block opener. A tab reaches at
+/// least column four, so an accepted indent consists only of ASCII spaces.
+pub(super) fn block_start(line: &str) -> Option<&str> {
+    let indent = indent_columns(line);
+    (indent < CODE_INDENT).then(|| &line[indent..])
+}
+
 /// The width of the leading whitespace, counting a tab as advancing to the
 /// next multiple of four columns (CommonMark 0.31.2, section 2.2).
 ///

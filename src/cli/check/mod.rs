@@ -303,7 +303,7 @@ pub(crate) async fn run_against(
             review_activity = should_report_unlimited(args.unlimited_reviews, live_answered)
                 .then_some(ReviewActivity::Unlimited);
         }
-        semantic::LiveReview::Skip | semantic::LiveReview::Denied { .. } => {}
+        semantic::LiveReview::Skip => {}
     }
     llm_result.merge(live_result);
 

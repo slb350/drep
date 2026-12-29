@@ -10,16 +10,7 @@ use crate::files::{
     Rejected, expand_named, is_markdown, is_scan_target, owning_command, redirect_hint,
 };
 
-/// Build a tree under `root`. Each entry is `(relative path, contents)`.
-fn build(root: &Path, entries: &[(&str, &str)]) {
-    for (rel, body) in entries {
-        let path = root.join(rel);
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).expect("mkdir");
-        }
-        std::fs::write(&path, body).expect("write");
-    }
-}
+use super::build;
 
 #[test]
 fn no_arguments_walks_the_root_and_rejects_nothing() {

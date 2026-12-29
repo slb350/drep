@@ -266,3 +266,35 @@ fn the_shortest_comments_close_on_their_opening_line() {
         );
     }
 }
+
+#[test]
+fn repeated_unclosed_blocks_do_not_rescan_the_tail() {
+    use std::cell::Cell;
+
+    struct Counted<'a>(&'a str, &'a Cell<usize>);
+    impl AsRef<str> for Counted<'_> {
+        fn as_ref(&self) -> &str {
+            self.1.set(self.1.get() + 1);
+            self.0
+        }
+    }
+    for opener in ["<pre>", "<!--", "<?", "<![CDATA["] {
+        let visits = Cell::new(0);
+        let lines: Vec<_> = (0..256).map(|_| Counted(opener, &visits)).collect();
+        assert_eq!(
+            crate::docs::html_block::mask(&lines, &vec![false; lines.len()]),
+            vec![false; lines.len()]
+        );
+        assert!(
+            visits.get() < 8 * lines.len(),
+            "{opener} read {} lines",
+            visits.get()
+        );
+    }
+}
+
+#[test]
+fn an_unclosed_block_does_not_suppress_other_marker_families() {
+    let content = "<pre>\n<pre>\n<?ok\n#hidden\n?>\n#reported\n";
+    fires_once_at(content, Check::MissingSpaceAfterHeading, 6, 2);
+}

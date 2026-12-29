@@ -17,6 +17,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   same to RuboCop 1.93.0. Such a file now makes that tool's run unavailable,
   naming the file and the character, and `check` exits 2 until it is renamed.
 
+### Performance
+
+- Staged and branch checks reuse configuration lookups across files that
+  share a directory and index conflicting paths by their parent directory.
+- Large checks use less memory during cache preflight and while waiting for
+  provider capacity. A slow fallback can keep reviewing one file while the
+  primary takes the next. Findings still follow input order.
+- `lint-docs` skips unnecessary HTML and link scans on ordinary prose.
+  Unmatched brackets and unclosed HTML blocks no longer trigger repeated
+  searches through the remaining text.
+
+### Fixed
+
+- The provider chain now rejects concurrency limits that would stall requests
+  or panic during setup, including limits supplied directly by library callers.
+  `doctor` reports these invalid limits after applying site policy.
+
 ## [3.2.3] - 2026-12-26
 
 ### Changed

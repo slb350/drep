@@ -756,6 +756,9 @@ comes back.
   flag and clean-filter checks, since hashing can hide a filtered edit.
   Pass raw names to `check-attr` at the repository root and rebase them
   when running from a subdirectory.
+  Keep marker lookups local to the current plan and keyed by marker list
+  and lexical directory. Preserve independent working-tree and index-only
+  evidence. Follow literal links even when their final target is missing.
 - **`crate::http` is the only GET drep issues for itself, and the only bound on
   a body it did not produce.** Reviews go through open-agent-sdk; what is left
   is `drep init` asking an endpoint which models it serves and asking
@@ -1109,6 +1112,16 @@ comes back.
   is never asked to derive a line number from an `@@` header — that is how a
   finding ends up pointing at plausible-looking wrong code. A finding on a line
   that was never sent is dropped, never clamped to the nearest one.
+  Use the same hunk numbering for rendering and for deferred validation.
+- **Cache preflight and fresh reviews have different scheduling rules.**
+  Cache-only lookups need no request slots. Admit fresh files at the first
+  eligible provider and release that permit before waiting on a fallback.
+  Unparseable replies advance without demoting the primary, so a fixed
+  window of whole-file reviews can strand it. Validate before admission.
+  Keep at most one waiting prompt per fresh batch in addition to active
+  requests. Render from the original hunks and merge in input order. A mixed
+  check must consult each provider's cache before waiting for its permit.
+  See `src/analysis/code_quality/batch.rs` and `docs/technical-design.md`.
 - **Analyzer input is partitioned by path even when a caller mixes files.** The
   ordinary diff path already groups hunks, but `analyze_file` is public and a
   debug-only assertion does not protect release builds. Mixed input is split

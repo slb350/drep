@@ -295,8 +295,8 @@ fn render_within_enforces_exact_boundary_and_reports_exact_byte_count() {
 
     assert_eq!(
         render_within(rust(), std::slice::from_ref(&hunk), exact),
-        Some(RenderOutcome::Ready(full.clone())),
-        "a payload at the exact limit must succeed with every valid line intact"
+        Some(RenderOutcome::Ready(full.text)),
+        "a payload at the exact limit must succeed with its text intact"
     );
     assert_eq!(
         render_within(rust(), std::slice::from_ref(&hunk), exact - 1),
@@ -317,4 +317,33 @@ fn overlapping_hunks_keep_only_the_numbers_actually_shown() {
     let payload = render(rust(), &[last, overlap, first]).unwrap();
     assert_eq!(payload.valid_lines, BTreeSet::from([1, 2, 3, 7]));
     assert_eq!(payload.text.matches("     2 | two").count(), 2);
+}
+
+#[test]
+fn bounded_count_includes_wide_gutters_gaps_and_removed_utf8_after_overflow() {
+    use crate::analysis::payload::{RenderOutcome, render_within};
+
+    let mut first = Hunk::whole_file("wide.rs".into(), "first\n");
+    first.new_start = 999_999;
+    first.lines.extend([removed("π"), added("🚀")]);
+    let mut last = Hunk::whole_file("wide.rs".into(), "last\nagain\n");
+    last.new_start = u32::MAX;
+    let hunks = [last, first];
+    let payload = render(rust(), &hunks).unwrap();
+    assert!(payload.text.ends_with(concat!(
+        " 999999 | first\n-       | π\n+1000000 | 🚀\n",
+        "... 4293967294 lines omitted ...\n",
+        " 4294967295 | last\n 4294967295 | again\n"
+    )));
+    assert_eq!(
+        payload.valid_lines,
+        BTreeSet::from([999_999, 1_000_000, u32::MAX])
+    );
+    let bytes = payload.text.len() as u64;
+    for limit in [0, bytes - 1] {
+        assert_eq!(
+            render_within(rust(), &hunks, limit),
+            Some(RenderOutcome::TooLarge { bytes })
+        );
+    }
 }

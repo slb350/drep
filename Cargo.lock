@@ -420,6 +420,7 @@ dependencies = [
  "fs2",
  "futures",
  "ignore",
+ "itoa",
  "open-agent-sdk",
  "regex",
  "reqwest",

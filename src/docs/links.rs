@@ -31,51 +31,44 @@ const SCHEMES: [&[char]; 2] = [
     &['h', 't', 't', 'p', ':', '/', '/'],
 ];
 
+/// Reused across lines. Positions are Unicode scalar offsets in `chars`.
+#[derive(Default)]
+pub(super) struct Scratch {
+    chars: Vec<char>,
+    links: Vec<Range<usize>>,
+}
+
 /// Run the link checks over `line`.
 ///
 /// Skipped entirely inside a code fence: a sample showing `[broken](` on
 /// purpose is documentation, not a defect.
 ///
 /// `html` is where raw HTML covers this line, as `html::spans` found it.
-pub fn check(
+pub(super) fn check(
     line: &Line<'_>,
-    chars: &[char],
     html: &[Range<usize>],
-    scratch: &mut Vec<char>,
+    scratch: &mut Scratch,
     file_path: &str,
     out: &mut Vec<Finding>,
 ) {
-    if line.in_code || line.in_html {
+    // Blanking replaces characters with spaces. It can never introduce a
+    // bracket or a URL, so ordinary prose needs no character buffer.
+    if line.in_html || !(line.text.contains(['[', ']']) || line.text.contains("http")) {
         return;
     }
 
-    // Blanking only copies when the line holds something to blank. A backtick
-    // can open a code span, a `[` can open a link and a `<` an autolink; a
-    // line with none of them, and no raw HTML carried over from an earlier
-    // line, is already its own blanked form. Lines holding a stray
-    // `]` and nothing else fall into the else branch and are still counted
-    // below, which is the point - an unmatched closing bracket is exactly what
-    // the balance check exists to catch.
-    //
-    // `scratch` is owned by the caller and reused across lines, so the copy
-    // costs a memcpy rather than an allocation.
-    let blanked: &[char] = if line.text.contains(['`', '[', '<']) || !html.is_empty() {
-        scratch.clear();
-        scratch.extend_from_slice(chars);
-        blank_inline_code(scratch);
-        blank_links(scratch);
-        blank_autolinks(scratch);
-        for range in html {
-            scratch[range.clone()].fill(' ');
-        }
-        blank_reference_definition(scratch);
-        scratch
-    } else {
-        chars
-    };
-
-    bare_url(line, blanked, file_path, out);
-    link_syntax(line, blanked, file_path, out);
+    let Scratch { chars, links } = scratch;
+    chars.clear();
+    chars.extend(line.text.chars());
+    blank_inline_code(chars);
+    blank_links(chars, links);
+    blank_autolinks(chars);
+    for range in html {
+        chars[range.clone()].fill(' ');
+    }
+    blank_reference_definition(chars);
+    bare_url(line, chars, file_path, out);
+    link_syntax(line, chars, file_path, out);
 }
 
 /// Overwrite every `` `code span` `` with spaces.
@@ -127,58 +120,52 @@ fn backtick_run(chars: &[char], start: usize) -> usize {
     chars[start..].iter().take_while(|c| **c == '`').count()
 }
 
-/// Overwrite every well-formed `[text](url)` with spaces.
-fn blank_links(chars: &mut [char]) {
-    let mut i = 0;
-    while i < chars.len() {
-        if chars[i] == '['
-            && let Some(end) = match_link(chars, i)
-        {
-            chars[i..=end].fill(' ');
-            i = end;
-        }
-        i += 1;
-    }
-}
-
-/// Match a complete link starting at `start`, returning its last index.
-///
-/// The link text may contain one level of nested brackets, which is what makes
-/// the badge construct `[![alt](img)](href)` match as a single link. Without
-/// that, the scan stopped at the image's own `]` and left `](href)` looking
-/// like broken syntax on every README with a badge in it.
-///
-/// The URL half is "everything up to the first `)`", so `[a](b(c)` matches
-/// whole - markdown's own parsers are no stricter, and being stricter here
-/// would report a false defect on a link to a Wikipedia disambiguation page.
-fn match_link(chars: &[char], start: usize) -> Option<usize> {
-    debug_assert_eq!(chars[start], '[');
-    let mut j = start + 1;
-    loop {
-        match chars.get(j)? {
-            // A nested `[...]`. The only thing a `[` can be here: the plain
-            // alternative excludes both brackets, so a nested opener with no
-            // closer fails the whole match rather than being skipped over.
-            '[' => {
-                // From `j`, not `j + 1`: `chars[j]` is `[`, so it can never be
-                // the `]` being searched for, and starting a character earlier
-                // would be an unobservable difference dressed up as a bound.
-                // The `+ 1` that *is* load-bearing is the one below - resuming
-                // at `close` would re-enter this loop on the `]` and take the
-                // link-text-ends branch for a bracket already consumed.
-                let close = (j..chars.len()).find(|k| chars[*k] == ']')?;
-                j = close + 1;
-            }
-            // The end of the link text. Everything after it is fixed: `(`,
-            // then a URL, then `)`. Nothing else can consume this `]`, so a
-            // missing `(` fails the match outright.
-            ']' => {
-                if chars.get(j + 1) != Some(&'(') {
-                    return None;
+/// Find links right to left so every opener gets its answer in constant
+/// time, even when none of them close. Apply the matches left to right:
+/// the outer link of a badge `[![alt](img)](href)` wins over its image.
+fn blank_links(chars: &mut [char], matches: &mut Vec<Range<usize>>) {
+    // Between two ')' characters only the leftmost candidate can win.
+    // An earlier link can end before or after that group, never inside it.
+    let mut candidate = None;
+    let mut url_end = None;
+    let mut link_end = None;
+    let mut after_nested = None;
+    for (i, ch) in chars.iter().enumerate().rev() {
+        match ch {
+            // A destination runs through the first closing parenthesis.
+            ')' => {
+                if let Some(span) = candidate.take() {
+                    matches.push(span);
                 }
-                return (j + 2..chars.len()).find(|m| chars[*m] == ')');
+                url_end = Some(i + 1);
             }
-            _ => j += 1,
+            ']' => {
+                // This bracket either ends the label (only before a URL)
+                // or closes a nested pair, in which case parsing continues
+                // with the rest of the label immediately to its right.
+                after_nested = link_end;
+                link_end = if chars.get(i + 1) == Some(&'(') {
+                    url_end
+                } else {
+                    None
+                };
+            }
+            '[' => {
+                if let Some(end) = link_end {
+                    candidate = Some(i..end);
+                }
+                // One nesting level: an inner '[' consumes through the
+                // next ']', irrespective of intervening openers.
+                link_end = after_nested;
+            }
+            _ => {}
+        }
+    }
+    let mut cursor = 0;
+    for span in candidate.into_iter().chain(matches.drain(..).rev()) {
+        if span.start >= cursor {
+            cursor = span.end;
+            chars[span].fill(' ');
         }
     }
 }
@@ -284,9 +271,7 @@ fn bare_url(line: &Line<'_>, blanked: &[char], file_path: &str, out: &mut Vec<Fi
 /// literal string, with nothing after it, is not a URL anyone can follow.
 fn find_url(chars: &[char]) -> Option<usize> {
     // Both schemes begin with `h`, so one character comparison rejects most
-    // positions before any slice compare is set up. Measured over this
-    // repository's docs, the guard is 19% of the whole analysis pass: the
-    // scan runs over every character of every prose line to find 65 URLs.
+    // positions before any slice comparison on candidate lines.
     (0..chars.len()).find(|start| {
         chars[*start] == 'h'
             && SCHEMES.iter().any(|scheme| {
@@ -347,4 +332,24 @@ fn link_syntax(line: &Line<'_>, blanked: &[char], file_path: &str, out: &mut Vec
         1,
         format!("unbalanced link syntax: {detail}"),
     ));
+}
+
+#[test]
+fn overlapping_openers_share_one_candidate_until_a_destination_can_end() {
+    let mut spans = Vec::new();
+    let mut chars = "[[[]](x)".chars().collect::<Vec<_>>();
+    blank_links(&mut chars, &mut spans);
+    assert!(chars.iter().all(|c| *c == ' '));
+    let capacity = spans.capacity();
+    let mut chars = format!("{}]](x)", "[".repeat(4096))
+        .chars()
+        .collect::<Vec<_>>();
+    blank_links(&mut chars, &mut spans);
+    assert_eq!(spans.capacity(), capacity);
+
+    // A link that starts in another destination may lose to the
+    // earlier link. A candidate after the closing ')' must survive.
+    let mut chars = "[a]([b)[[c]](x)".chars().collect::<Vec<_>>();
+    blank_links(&mut chars, &mut spans);
+    assert!(chars.iter().all(|c| *c == ' '));
 }

@@ -55,7 +55,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::config::LlmConfig;
 use crate::llm::backend::{BackendFactory, ProviderBackend};
 use crate::llm::cache::{Cache, CacheKey};
-use crate::llm::concurrency::Limiter;
+use crate::llm::concurrency::{Limiter, LimiterGuard};
 use crate::llm::error::LlmError;
 use crate::llm::json_parsing::Extracted;
 
@@ -250,6 +250,20 @@ pub struct Served {
     pub from_cache: bool,
 }
 
+/// A fresh batch takes the first available provider's permit before
+/// allocating another file future. A fallback acquires its own permit.
+pub(crate) enum Review<'a> {
+    PreferCache,
+    Fresh,
+    Admitted(Admission<'a>),
+}
+
+/// Constructed only by the chain so the permit always belongs to its provider.
+pub(crate) struct Admission<'a> {
+    provider: &'a Provider,
+    guard: LimiterGuard<'a>,
+}
+
 /// An ordered chain of providers with sticky demotion.
 ///
 /// Built once per process from `Config::providers()` and shared across the
@@ -286,6 +300,7 @@ impl ProviderChain {
                 "no enabled `[[llm]]` provider".to_string(),
             ));
         }
+        Self::validate_capacities(cfgs)?;
         let mut providers = Vec::with_capacity(cfgs.len());
         let mut factory = BackendFactory::new();
         for (index, cfg) in cfgs.iter().enumerate() {
@@ -304,9 +319,42 @@ impl ProviderChain {
         Ok(Self { providers })
     }
 
+    /// Check effective limits after site policy, without constructing a
+    /// backend. Direct library callers may bypass TOML validation entirely.
+    pub(crate) fn validate_capacities(cfgs: &[&LlmConfig]) -> Result<(), LlmError> {
+        for (index, cfg) in cfgs.iter().enumerate() {
+            if !(1..=Limiter::MAX_CAPACITY).contains(&cfg.max_concurrent) {
+                return Err(LlmError::NotConfigured(format!(
+                    "[[llm]] #{}: max_concurrent must be between 1 and {}",
+                    index + 1,
+                    Limiter::MAX_CAPACITY
+                )));
+            }
+        }
+        Ok(())
+    }
+
     /// The providers, in preference order.
     pub fn providers(&self) -> &[Provider] {
         &self.providers
+    }
+
+    /// Admit one fresh file at a time. Ignore demoted providers here, but
+    /// still replay their errors in order in the normal failover loop.
+    pub(crate) async fn admit_fresh(&self) -> Review<'_> {
+        for provider in &self.providers {
+            match provider.down_reason() {
+                Some(err) if should_failover(err) => continue,
+                Some(_) => break,
+                None => {
+                    return Review::Admitted(Admission {
+                        provider,
+                        guard: provider.limiter.acquire().await,
+                    });
+                }
+            }
+        }
+        Review::Fresh
     }
 
     /// Send one prompt down the chain, consulting the cache per provider.
@@ -319,8 +367,14 @@ impl ProviderChain {
         user_content: &str,
         cache: &Cache,
     ) -> Result<Served, ChainError> {
-        self.complete_json_in_mode(system_prompt, user_content, cache, true)
-            .await
+        self.complete_with(
+            system_prompt,
+            user_content,
+            || Ok(user_content),
+            cache,
+            Review::PreferCache,
+        )
+        .await
     }
 
     /// Send one prompt down the chain without accepting a cached answer.
@@ -333,45 +387,73 @@ impl ProviderChain {
         user_content: &str,
         cache: &Cache,
     ) -> Result<Served, ChainError> {
-        self.complete_json_in_mode(system_prompt, user_content, cache, false)
-            .await
+        self.complete_with(
+            system_prompt,
+            user_content,
+            || Ok(user_content),
+            cache,
+            Review::Fresh,
+        )
+        .await
     }
 
-    async fn complete_json_in_mode(
+    /// Keep the validated text across immediate attempts. A queued miss
+    /// retains its key but releases its text until the permit is available.
+    pub(crate) async fn complete_with<T: AsRef<str>, E: From<ChainError>>(
         &self,
-        system_prompt: &str,
-        user_content: &str,
+        system: &str,
+        text: T,
+        render: impl Fn() -> Result<T, E>,
         cache: &Cache,
-        consult_cache: bool,
-    ) -> Result<Served, ChainError> {
-        let mut attempts: Vec<Attempt> = Vec::new();
-        let payload = Cache::payload_hasher(system_prompt, user_content);
-
+        review: Review<'_>,
+    ) -> Result<Served, E> {
+        let consult_cache = matches!(review, Review::PreferCache);
+        let mut admission = match review {
+            Review::Admitted(slot) => Some(slot),
+            _ => None,
+        };
+        let mut attempts = Vec::new();
+        let mut prepared = Some(text);
         for (index, provider) in self.providers.iter().enumerate() {
-            match try_provider(
-                index,
-                provider,
-                system_prompt,
-                user_content,
-                &payload,
-                cache,
-                consult_cache,
-            )
-            .await
-            {
-                ProviderOutcome::Served(served) => return Ok(served),
-                // One place decides what a failure means for the loop, so the
-                // three ways a provider can fail cannot disagree about it.
-                ProviderOutcome::Failed { attempt, advance } => {
-                    attempts.push(attempt);
-                    if !advance {
-                        return Err(self.error(attempts));
+            let key = if consult_cache {
+                let text = prompt_text(&mut prepared, &render)?;
+                let key = provider.cache_key(cache, system, text);
+                if let Some(hit) = cached_for(index, provider, &key, cache) {
+                    return Ok(hit);
+                }
+                Some(key)
+            } else {
+                None
+            };
+
+            let permit = admission
+                .take_if(|slot| std::ptr::eq(slot.provider, provider))
+                .map(|slot| slot.guard);
+            let attempt = match provider.acquire(index, permit, &mut prepared).await {
+                Err(skipped) => skipped,
+                Ok(_guard) => {
+                    let text = prompt_text(&mut prepared, &render)?;
+                    // Keep SDK state out of futures parked on the limiter.
+                    match Box::pin(provider.request(system, text)).await {
+                        Ok(extracted) => {
+                            return Ok(Served {
+                                provider: index,
+                                key: key.unwrap_or_else(|| provider.cache_key(cache, system, text)),
+                                extracted,
+                                from_cache: false,
+                            });
+                        }
+                        Err(error) => Attempt::new(index, provider, error, false),
                     }
                 }
+            };
+            let advance = should_failover(&attempt.error);
+            attempts.push(attempt);
+            if !advance {
+                break;
             }
         }
-
-        Err(self.error(attempts))
+        Err(self.error(attempts).into())
     }
 
     /// Return the first cached answer in provider order without contacting any
@@ -402,103 +484,52 @@ impl ProviderChain {
     }
 }
 
-/// What one provider did with the request.
-enum ProviderOutcome {
-    Served(Served),
-    Failed { attempt: Attempt, advance: bool },
-}
-
-impl ProviderOutcome {
-    /// A provider skipped because it was already demoted.
-    ///
-    /// The recorded reason is replayed through [`should_failover`] exactly as a
-    /// live failure would be, so a remembered 401 stops the chain here and a
-    /// remembered 500 advances it. Deciding otherwise would let a bad key be
-    /// routed around on every file after the first.
-    fn demoted(index: usize, provider: &Provider, err: &LlmError) -> Self {
-        ProviderOutcome::Failed {
-            advance: should_failover(err),
-            attempt: Attempt::new(index, provider, err.clone(), true),
-        }
-    }
-}
-
-/// Try one provider: cache, demotion check, limiter, request.
-///
-/// A free function rather than a method because it reads no chain state — all
-/// of it now lives on the `Provider` it is handed.
-async fn try_provider(
-    index: usize,
-    provider: &Provider,
-    system_prompt: &str,
-    user_content: &str,
-    payload: &blake3::Hasher,
-    cache: &Cache,
-    consult_cache: bool,
-) -> ProviderOutcome {
-    // The key is derived from *this* provider's identity, and the `Served`
-    // carries it back so the caller cannot file the answer under a different
-    // provider's key. A cache hit precedes demotion because it spends no
-    // backend request and remains the preferred provider's own verdict.
-    let cached_key = if consult_cache {
-        let key = provider.cache_key_from_payload(payload);
-        if let Some(served) = cached_for(index, provider, &key, cache) {
-            return ProviderOutcome::Served(served);
-        }
-        Some(key)
-    } else {
-        None
+/// The original validated text survives immediate failover. Only a wait
+/// requires rendering again from the caller's immutable snapshot.
+fn prompt_text<'a, T: AsRef<str>, E>(
+    prepared: &'a mut Option<T>,
+    render: &impl Fn() -> Result<T, E>,
+) -> Result<&'a str, E> {
+    let text = match prepared {
+        Some(text) => text,
+        None => prepared.insert(render()?),
     };
+    Ok((*text).as_ref())
+}
 
-    // Already down: report what it said the first time rather than paying the
-    // SDK's backoff schedule to be told again.
-    if let Some(err) = provider.down_reason() {
-        return ProviderOutcome::demoted(index, provider, err);
+impl Provider {
+    async fn request(&self, system: &str, text: &str) -> Result<Extracted, LlmError> {
+        let result = self.backend.complete_json(system, text).await;
+        match &result {
+            Ok(_) => self.record_served(),
+            Err(err) if is_sticky(err) => self.mark_down(err.clone()),
+            Err(_) => {}
+        }
+        result
     }
 
-    // The slot is held for the request and released on every exit path,
-    // failover included. The cache hit above never takes one: the slot
-    // represents in-flight backend work, and a cache read is not in flight.
-    let guard = provider.limiter.acquire().await;
-
-    // Re-check after waiting. Files are analyzed concurrently, so the check
-    // above can only stop files that had not yet started; everything already
-    // queued on this provider's limiter passed it before the first failure
-    // landed. Without this second look, forty-nine files queued against a dead
-    // endpoint each pay the SDK's full retry schedule anyway, and sticky
-    // demotion saves nothing in the one case it exists for. With it, the waste
-    // is bounded by `max_concurrent` rather than by the number of files.
-    if let Some(err) = provider.down_reason() {
-        drop(guard);
-        return ProviderOutcome::demoted(index, provider, err);
-    }
-
-    let outcome = provider
-        .backend
-        .complete_json(system_prompt, user_content)
-        .await;
-    drop(guard);
-
-    match outcome {
-        Ok(extracted) => {
-            let key = cached_key.unwrap_or_else(|| provider.cache_key_from_payload(payload));
-            provider.record_served();
-            ProviderOutcome::Served(Served {
-                provider: index,
-                key,
-                extracted,
-                from_cache: false,
-            })
-        }
-        Err(err) => {
-            if is_sticky(&err) {
-                provider.mark_down(err.clone());
+    /// Release the rendered copy before parking. A failure on another
+    /// file can demote this provider while we wait, so check again on wake.
+    async fn acquire<'a, T>(
+        &'a self,
+        index: usize,
+        permit: Option<LimiterGuard<'a>>,
+        prepared: &mut Option<T>,
+    ) -> Result<LimiterGuard<'a>, Attempt> {
+        let check = || match self.down_reason() {
+            Some(error) => Err(Attempt::new(index, self, error.clone(), true)),
+            None => Ok(()),
+        };
+        check()?;
+        let guard = match permit.or_else(|| self.limiter.try_acquire()) {
+            Some(guard) => guard,
+            None => {
+                *prepared = None;
+                self.limiter.acquire().await
             }
-            ProviderOutcome::Failed {
-                advance: should_failover(&err),
-                attempt: Attempt::new(index, provider, err, false),
-            }
-        }
+        };
+        check()?;
+        Ok(guard)
     }
 }
 

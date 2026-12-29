@@ -6,32 +6,11 @@
 //! configuration that reshape the patch are in `output_format.rs`.
 
 use std::fs;
-use std::path::Path;
 
-use crate::diff::hunks::{Hunk, HunkLine};
-use crate::diff::{hunks_since, run_git, staged_hunks};
+use crate::diff::{hunks_since, run_git};
 use crate::files;
 
-use super::support::{GitRepo, run_in};
-
-/// Every added line the gate would review for `path`, in order.
-fn added_lines(hunks: &[Hunk], path: &str) -> Vec<String> {
-    hunks
-        .iter()
-        .filter(|hunk| hunk.file_path == Path::new(path))
-        .flat_map(|hunk| &hunk.lines)
-        .filter_map(|line| match line {
-            HunkLine::Added(text) => Some(text.clone()),
-            HunkLine::Context(_) | HunkLine::Removed(_) => None,
-        })
-        .collect()
-}
-
-async fn staged(root: &Path) -> Vec<Hunk> {
-    staged_hunks(root, files::is_scan_target)
-        .await
-        .expect("staged_hunks")
-}
+use super::support::{GitRepo, added_lines, run_in, staged};
 
 #[tokio::test]
 async fn an_added_line_spelling_a_deletion_header_does_not_end_the_review() {
@@ -114,18 +93,7 @@ async fn a_symlink_replaced_by_source_is_reviewed() {
     fs::remove_file(root.join("target")).expect("remove");
     let cacheinfo = format!("120000,{blob},evil.rs");
     run_in(root, &["update-index", "--add", "--cacheinfo", &cacheinfo]).await;
-    run_in(
-        root,
-        &[
-            "-c",
-            "commit.gpgsign=false",
-            "commit",
-            "--quiet",
-            "-m",
-            "link",
-        ],
-    )
-    .await;
+    run_in(root, &["commit", "--quiet", "-m", "link"]).await;
     fs::write(root.join("evil.rs"), "fn payload() {}\n").expect("write");
     run_in(root, &["add", "evil.rs"]).await;
 

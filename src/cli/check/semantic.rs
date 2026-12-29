@@ -19,7 +19,6 @@ pub(super) enum LiveReview {
     Skip,
     Unbounded,
     Reserved(Reservation),
-    Denied { completed: u32, limit: u32 },
 }
 
 /// The semantic leg either stops after cache preflight so a push gate can
@@ -59,6 +58,9 @@ pub(super) async fn complete(
     mut cached: AnalysisResult,
     allow_live: bool,
 ) -> Result<Pass> {
+    if !allow_live || args.cache_only {
+        return Ok(Pass::cached(cached));
+    }
     let misses: Vec<&[_]> = work
         .by_file
         .iter()
@@ -72,65 +74,50 @@ pub(super) async fn complete(
         })
         .map(Vec::as_slice)
         .collect();
-    let should_review_live = allow_live && !args.cache_only && !misses.is_empty();
-    let served_before_live: usize = analyzer
-        .chain()
-        .providers()
+    if misses.is_empty() {
+        return Ok(Pass::cached(cached));
+    }
+    let paths = misses
         .iter()
-        .map(|provider| provider.served())
-        .sum();
-    let mut budget = None;
-    let live_review = if !should_review_live {
-        LiveReview::Skip
-    } else if !policy.authoritative || args.unlimited_reviews {
-        LiveReview::Unbounded
+        .filter_map(|hunks| hunks.first())
+        .map(|first| &first.file_path);
+    let (live_review, budget) = if !policy.authoritative || args.unlimited_reviews {
+        (LiveReview::Unbounded, None)
     } else {
-        let resolved = Budget::for_repo(root, work.review_base.as_deref(), policy.limit).await?;
-        let claim = resolved.claim()?;
-        budget = Some(resolved);
-        match claim {
-            Claim::Reserved(reservation) => LiveReview::Reserved(reservation),
-            Claim::LimitReached { completed, limit } => LiveReview::Denied { completed, limit },
-        }
-    };
-    let mut live = AnalysisResult::default();
-    match &live_review {
-        LiveReview::Unbounded | LiveReview::Reserved(_) => {
-            for hunks in &misses {
-                if let Some(first) = hunks.first() {
-                    cached.failed_files.remove(&first.file_path);
-                }
-            }
-            live = analyzer.analyze_files_live(&misses).await;
-        }
-        LiveReview::Denied { completed, limit } => {
-            for hunks in &misses {
-                if let Some(first) = hunks.first() {
+        let budget = Budget::for_repo(root, work.review_base.as_deref(), policy.limit).await?;
+        match budget.claim()? {
+            Claim::Reserved(reservation) => (LiveReview::Reserved(reservation), Some(budget)),
+            Claim::LimitReached { completed, limit } => {
+                for path in paths {
                     cached.failed_files.insert(
-                        first.file_path.clone(),
-                        FailureReason::ReviewLimit {
-                            completed: *completed,
-                            limit: *limit,
-                        },
+                        path.clone(),
+                        FailureReason::ReviewLimit { completed, limit },
                     );
                 }
+                return Ok(Pass::cached(cached));
             }
         }
-        LiveReview::Skip => {}
+    };
+    for path in paths {
+        cached.failed_files.remove(path);
     }
-    let served_after_live: usize = analyzer
-        .chain()
-        .providers()
-        .iter()
-        .map(|provider| provider.served())
-        .sum();
+    let served = || {
+        analyzer
+            .chain()
+            .providers()
+            .iter()
+            .map(|provider| provider.served())
+            .sum()
+    };
+    let before = served();
+    let live = analyzer.analyze_files_live(&misses).await;
 
     Ok(Pass {
         cached,
         live,
         live_review,
         budget,
-        live_answered: fresh_answered(served_before_live, served_after_live),
+        live_answered: fresh_answered(before, served()),
     })
 }
 
@@ -166,12 +153,18 @@ pub(super) fn refused(work: &Work, refusal: &Refusal) -> Pass {
             );
         }
     }
-    Pass {
-        cached,
-        live: AnalysisResult::default(),
-        live_review: LiveReview::Skip,
-        budget: None,
-        live_answered: false,
+    Pass::cached(cached)
+}
+
+impl Pass {
+    fn cached(cached: AnalysisResult) -> Self {
+        Self {
+            cached,
+            live: AnalysisResult::default(),
+            live_review: LiveReview::Skip,
+            budget: None,
+            live_answered: false,
+        }
     }
 }
 

@@ -205,7 +205,7 @@ async fn a_name_ending_with_a_space_is_read_as_itself() {
 
 #[tokio::test]
 async fn binary_bytes_and_empty_blobs_cannot_shift_the_next_document() {
-    let repo = GitRepo::init_no_commits().await;
+    let repo = GitRepo::init_no_commits();
     let root = repo.root();
     fs::write(root.join("a.md"), b"").unwrap();
     fs::write(root.join("b.md"), b"a\0b\nblob 9\n").unwrap();

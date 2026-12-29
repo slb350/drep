@@ -1,8 +1,7 @@
 //! Checks that need one line and nothing else.
 //!
-//! Five of the ten. Three consult the fence mask and two deliberately do not;
-//! the rule deciding which is in [`check_prose`]'s doc comment, because it is the
-//! kind of asymmetry that looks like an oversight until it is written down.
+//! Only trailing whitespace applies inside a fence.
+//! See [`check_prose`] for the distinction.
 
 use crate::analysis::findings::Finding;
 use crate::docs::{Check, LONG_LINE_MAX, Line, finding};
@@ -10,8 +9,7 @@ use crate::docs::{Check, LONG_LINE_MAX, Line, finding};
 /// Run the prose-only per-line checks over a non-code `line`, pushing onto
 /// `out`.
 ///
-/// Trailing whitespace runs separately via [`trailing_whitespace`] so
-/// code-block lines avoid decoding into `Vec<char>`.
+/// Trailing whitespace runs separately via [`trailing_whitespace`].
 ///
 /// **Which checks respect a code fence**: the ones whose advice would be wrong
 /// inside one.
@@ -29,11 +27,11 @@ use crate::docs::{Check, LONG_LINE_MAX, Line, finding};
 /// - Trailing whitespace: fires everywhere, because its advice is right
 ///   everywhere. Whitespace before a newline is junk in prose and junk in a
 ///   code sample alike, and unlike a tab it carries no meaning in either.
-pub fn check_prose(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Finding>) {
-    tab_character(line, chars, file_path, out);
-    long_line(line, chars, file_path, out);
+pub fn check_prose(line: &Line<'_>, file_path: &str, out: &mut Vec<Finding>) {
+    tab_character(line, file_path, out);
+    long_line(line, file_path, out);
     if !line.in_html {
-        heading(line, chars, file_path, out);
+        heading(line, file_path, out);
     }
 }
 
@@ -66,15 +64,15 @@ pub fn trailing_whitespace(line: &Line<'_>, file_path: &str, out: &mut Vec<Findi
 }
 
 /// A literal tab anywhere in the line. See [`check_prose`] for why fences are exempt.
-fn tab_character(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Finding>) {
-    let Some(index) = chars.iter().position(|c| *c == '\t') else {
+fn tab_character(line: &Line<'_>, file_path: &str, out: &mut Vec<Finding>) {
+    let Some((before, _)) = line.text.split_once('\t') else {
         return;
     };
     out.push(finding(
         Check::TabCharacter,
         file_path,
         line.number,
-        index as u32 + 1,
+        before.chars().count() as u32 + 1,
         "tab character".to_owned(),
     ));
 }
@@ -90,16 +88,16 @@ const MAX_HEADING_LEVEL: usize = 6;
 /// but written as one function because they share the level count, and a level
 /// outside 1..=6 disqualifies both. `#######text` is not a heading at all in
 /// markdown, so drep has nothing to say about it.
-fn heading(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Finding>) {
+fn heading(line: &Line<'_>, file_path: &str, out: &mut Vec<Finding>) {
     if !line.text.starts_with('#') {
         return;
     }
-    let level = chars.iter().take_while(|c| **c == '#').count();
+    let rest = line.text.trim_start_matches('#');
+    let level = line.text.len() - rest.len();
     if level > MAX_HEADING_LEVEL {
         return;
     }
-    let rest = &chars[level..];
-    if rest.iter().all(|c| c.is_whitespace()) {
+    if rest.trim().is_empty() {
         out.push(finding(
             Check::EmptyHeading,
             file_path,
@@ -107,9 +105,7 @@ fn heading(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Findi
             1,
             format!("level-{level} heading has no text"),
         ));
-    } else if !rest[0].is_whitespace() {
-        // `rest[0]` cannot be `#`: the `take_while` above consumed every
-        // leading one, so the first survivor is something else.
+    } else if !rest.starts_with(char::is_whitespace) {
         out.push(finding(
             Check::MissingSpaceAfterHeading,
             file_path,
@@ -124,8 +120,8 @@ fn heading(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Findi
 ///
 /// Characters, not bytes: a line of prose does not become too long because it
 /// contains an em dash. The column is the first character past the limit.
-fn long_line(line: &Line<'_>, chars: &[char], file_path: &str, out: &mut Vec<Finding>) {
-    let length = chars.len();
+fn long_line(line: &Line<'_>, file_path: &str, out: &mut Vec<Finding>) {
+    let length = line.text.chars().count();
     if length <= LONG_LINE_MAX {
         return;
     }
