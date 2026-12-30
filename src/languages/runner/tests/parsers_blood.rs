@@ -225,3 +225,83 @@ printf '%s' "$BLOOD_TOOLCHAIN_AUTO" > inherited
         std::env::var("BLOOD_TOOLCHAIN_AUTO").unwrap_or_default()
     );
 }
+
+#[test]
+fn blood_mixed_rejections_preserve_location_in_the_batch_failure() {
+    let report = r#"{"ok":false,"diagnostics":["no store","bad type\n  --> lib/main.blood:3:5"]}"#;
+    let error = parse_output(lint(), report, "other.blood").unwrap_err().0;
+    for expected in ["no store", "lib/main.blood:3:5", "bad type"] {
+        assert!(error.contains(expected), "{error}");
+    }
+}
+
+#[test]
+fn blood_nested_packages_only_share_a_workspace_when_listed() {
+    use crate::languages::runner::ConfigCache;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    std::fs::write(
+        root.join("workspace.blood"),
+        r#"Workspace {
+        grants: [Grant { via: ["unlisted"] }]
+        // members: ["standalone"]
+        members: ["app", "pkg/*", // "excluded"
+            "libs/**" "./other group/tool"]
+        default: ["ignored"]
+    }"#,
+    )
+    .unwrap();
+    let mut cache = ConfigCache::new(root);
+    for (package, member) in [
+        ("unlisted", false),
+        ("standalone", false),
+        ("app", true),
+        ("apps", false),
+        ("pkg/tool", true),
+        ("pkg/team/tool", false),
+        ("libs/group/tool", true),
+        ("lib/tool", false),
+        ("libs2/app", false),
+        ("other group/tool", true),
+        ("excluded", false),
+        ("ignored", false),
+    ] {
+        let folder = root.join(package);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("package.blood"), "").unwrap();
+        let expected = if member { root } else { &folder };
+        assert_eq!(
+            cache
+                .configuration_root(lint(), &folder.join("src/main.blood"))
+                .as_deref(),
+            Some(expected),
+            "{package}"
+        );
+    }
+    assert_eq!(
+        cache
+            .configuration_root(lint(), &root.join("workspace.blood"))
+            .as_deref(),
+        Some(root)
+    );
+}
+
+#[test]
+fn blood_a_scalar_is_not_a_workspace_member_list() {
+    use crate::languages::runner::ConfigCache;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let folder = root.join("standalone");
+    std::fs::create_dir(&folder).unwrap();
+    std::fs::write(folder.join("package.blood"), "").unwrap();
+    std::fs::write(
+        root.join("workspace.blood"),
+        r#"Workspace { members: "oops" default: ["standalone"] }"#,
+    )
+    .unwrap();
+    let mut cache = ConfigCache::new(root);
+    assert_eq!(
+        cache.configuration_root(lint(), &folder.join("main.blood")),
+        Some(folder)
+    );
+}

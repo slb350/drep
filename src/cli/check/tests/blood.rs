@@ -51,7 +51,11 @@ async fn blood_batches_member_packages_at_the_workspace_and_narrows_lint() {
         fs::write(root.join(member).join("package.blood"), "Package {}").unwrap();
         fs::write(root.join(member).join("main.blood"), "namespace app").unwrap();
     }
-    fs::write(root.join("workspace.blood"), "Workspace {}").unwrap();
+    fs::write(
+        root.join("workspace.blood"),
+        r#"Workspace { members: ["one", "two"] }"#,
+    )
+    .unwrap();
     write_executable(
         &root.join("blood"),
         r#"#!/bin/sh

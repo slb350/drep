@@ -79,8 +79,9 @@ parse failures there. Its GitLab JSON can omit those failures from a batch
 that also contains ordinary lint findings.
 
 Blood reports paths relative to `workspace.blood` even when invoked
-inside a member. The configuration cache searches for that workspace
-before falling back to the nearest `package.blood`. Both `doctor` and
+inside a member. The configuration cache checks the workspace member
+list (literal paths, `*` and `**`) before grouping packages. Unlisted
+packages keep their own `package.blood` root. Both `doctor` and
 `check` use this lookup. Blood lint emits structured findings with spans
 or stops at a compiler rejection. The latter uses the existing
 `typecheck` finding kind so narrowing keeps errors in callers. A refusal

@@ -42,11 +42,29 @@ pub(super) fn parse(output: &str) -> Result<Vec<Finding>, ToolOutputError> {
                 failure.message.as_deref().unwrap_or("missing diagnostics"),
             ));
         }
+        // A locationless error means lint could not finish. Keep the
+        // batch unavailable, with the first actionable location for context.
         return failure
             .diagnostics
             .iter()
             .map(|entry| compiler_error(entry))
-            .collect();
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|mut error| {
+                if let Some(located) = failure
+                    .diagnostics
+                    .iter()
+                    .find_map(|d| compiler_error(d).ok())
+                {
+                    error.0.push_str(&format!(
+                        " (also {}:{}:{}: {})",
+                        crate::text::path_label(&located.file_path),
+                        located.line,
+                        located.column.expect("compiler diagnostics have columns"),
+                        crate::text::excerpt(&located.message, 160)
+                    ));
+                }
+                error
+            });
     }
 
     // 0.0.23 has no version field and repeats findings in diagnostics.

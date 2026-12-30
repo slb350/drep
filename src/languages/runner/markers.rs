@@ -75,6 +75,7 @@ pub(crate) fn marker_glob_extension(name: &str) -> Option<&str> {
 /// Per-run nearest workspace, including misses, by marker list and directory.
 pub(crate) struct ConfigCache {
     repository_root: PathBuf,
+    blood_members: HashMap<PathBuf, Vec<String>>,
     roots: HashMap<&'static [&'static str], HashMap<PathBuf, Option<PathBuf>>>,
 }
 
@@ -82,6 +83,7 @@ impl ConfigCache {
     pub(crate) fn new(repository_root: &Path) -> Self {
         Self {
             repository_root: absolute(repository_root),
+            blood_members: HashMap::new(),
             roots: HashMap::new(),
         }
     }
@@ -96,12 +98,42 @@ impl ConfigCache {
         // Blood resolves member diagnostics from the enclosing workspace,
         // even when launched in the directory containing package.blood.
         if spec.config_files == BLOOD_LINT.config_files {
-            return spec
-                .config_files
-                .chunks(1)
-                .find_map(|group| self.nearest(group, parent));
+            return self.blood_root(parent);
         }
         self.nearest(spec.config_files, parent)
+    }
+
+    fn blood_root(&mut self, parent: &Path) -> Option<PathBuf> {
+        let (workspace_marker, package_marker) = BLOOD_LINT.config_files.split_at(1);
+        let workspace = self.nearest(workspace_marker, parent);
+        let package = self.nearest(package_marker, parent);
+        let (Some(root), Some(folder)) = (&workspace, &package) else {
+            return workspace.or(package);
+        };
+        let Ok(relative) = folder.strip_prefix(root) else {
+            return workspace;
+        };
+        // Cache membership once per package, after checking both boundaries.
+        self.roots
+            .entry(BLOOD_LINT.config_files)
+            .or_default()
+            .entry(folder.clone())
+            .or_insert_with(|| {
+                let members = self
+                    .blood_members
+                    .entry(root.clone())
+                    .or_insert_with(|| blood_members(&root.join(workspace_marker[0])));
+                let selected = if members
+                    .iter()
+                    .any(|pattern| member_matches(relative, pattern))
+                {
+                    root
+                } else {
+                    folder
+                };
+                Some(selected.clone())
+            })
+            .clone()
     }
 
     fn nearest(&mut self, markers: &'static [&'static str], parent: &Path) -> Option<PathBuf> {
@@ -131,5 +163,39 @@ impl ConfigCache {
             roots.insert(directory, found.clone());
         }
         found
+    }
+}
+
+/// Blood's workspace member list contains quoted paths separated by commas
+/// or whitespace. Ignore comments, other fields and quoted syntax. Blood
+/// itself still validates the manifest when run from the selected root.
+fn blood_members(manifest: &Path) -> Vec<String> {
+    static TOKENS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"//[^\n]*|"(?:\\.|[^"\\])*"|\bmembers(?:\s|//[^\n]*)*:(?:\s|//[^\n]*)*\[|\]"#,
+        )
+        .expect("Blood member tokens")
+    });
+    if !manifest.is_file() {
+        return Vec::new();
+    }
+    let Ok(source) = std::fs::read_to_string(manifest) else {
+        return Vec::new();
+    };
+    TOKENS
+        .find_iter(&source)
+        .map(|token| token.as_str())
+        .skip_while(|token| !token.starts_with("members"))
+        .take_while(|token| *token != "]")
+        .filter_map(|token| serde_json::from_str::<String>(token).ok())
+        .collect()
+}
+
+fn member_matches(relative: &Path, pattern: &str) -> bool {
+    let pattern = Path::new(pattern.strip_prefix("./").unwrap_or(pattern));
+    match pattern.file_name().and_then(|name| name.to_str()) {
+        Some("*") => relative.parent() == pattern.parent(),
+        Some("**") => relative.starts_with(pattern.parent().expect("glob has a parent")),
+        _ => relative == pattern,
     }
 }
