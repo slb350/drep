@@ -34,6 +34,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::{Arc, Mutex};
 
 use serde_json::Value;
 
@@ -45,13 +46,14 @@ use crate::analysis::response_contract::{
 };
 use crate::analysis::result::{AnalysisResult, FailureReason, ProviderFailure};
 use crate::diff::hunks::Hunk;
-use crate::languages::{self, spec::LanguageSupport};
+use crate::languages::spec::LanguageSupport;
 use crate::llm::cache::Cache;
-use crate::llm::chain::{ChainError, ProviderChain, Review};
+use crate::llm::chain::{ChainError, ProviderChain, Review, Served};
 use crate::llm::error::LlmError;
 use crate::llm::json_parsing::Extracted;
 
 mod batch;
+pub(crate) use batch::Preflight;
 
 /// The longest response value a malformed-finding reason quotes.
 ///
@@ -79,35 +81,43 @@ pub struct CodeQualityAnalyzer {
     cache_only: bool,
 }
 
-/// A validated, immutable snapshot. Only active requests and the next
-/// fresh file being admitted need to retain the rendered copy.
+/// An immutable request descriptor. Cache misses retain only borrowed
+/// source and line positions until the live pass is authorized.
 struct FileReview<'a> {
     hunks: &'a [Hunk],
     language: &'static LanguageSupport,
-    text: String,
+    chunk: Option<Excerpt<'a>>,
 }
 
-impl<'a> FileReview<'a> {
-    fn prepare(hunks: &'a [Hunk]) -> Result<Self, AnalysisResult> {
-        let first = hunks.first().ok_or_else(AnalysisResult::default)?;
-        let language = languages::detect(&first.file_path).ok_or_else(AnalysisResult::default)?;
-        let text = Self::render(language, hunks)
-            .map_err(|reason| AnalysisResult::failed(first.file_path.clone(), reason))?;
-        Ok(Self {
-            hunks,
-            language,
-            text,
-        })
+struct Excerpt<'a> {
+    content: payload::Chunk<'a>,
+    /// Shared only by requests from this one analysis of this file.
+    providers: Arc<Mutex<BTreeSet<usize>>>,
+}
+
+impl FileReview<'_> {
+    fn path(&self) -> &Path {
+        &self.hunks[0].file_path
     }
 
-    fn render(language: &LanguageSupport, hunks: &[Hunk]) -> Result<String, FailureReason> {
-        match payload::render_within(language, hunks, payload::PAYLOAD_MAX_BYTES) {
+    fn render(&self) -> Result<String, FailureReason> {
+        if let Some(chunk) = &self.chunk {
+            return Ok(chunk.content.render(self.path(), self.language));
+        }
+        match payload::render_within(self.language, self.hunks, payload::PAYLOAD_MAX_BYTES) {
             Some(RenderOutcome::Ready(text)) => Ok(text),
             Some(RenderOutcome::TooLarge { bytes }) => Err(FailureReason::PayloadTooLarge {
                 bytes,
                 limit: payload::PAYLOAD_MAX_BYTES,
             }),
-            None => unreachable!("the first hunk was checked above"),
+            None => unreachable!("only nonempty groups are reviewed"),
+        }
+    }
+
+    fn valid_lines(&self) -> BTreeSet<u32> {
+        match &self.chunk {
+            Some(chunk) => chunk.content.valid_lines(),
+            None => payload::valid_lines(self.hunks),
         }
     }
 }
@@ -152,70 +162,48 @@ impl CodeQualityAnalyzer {
 
     async fn review_file(
         &self,
-        file: FileReview<'_>,
-        review: Option<Review<'_>>,
+        file: &FileReview<'_>,
+        text: String,
+        review: Review<'_>,
     ) -> AnalysisResult {
-        let FileReview {
-            hunks,
-            language,
-            text,
-        } = file;
-        let path = &hunks[0].file_path;
-        let system = analysis_prompt(language);
-        let served = match review {
-            None => self
-                .chain
-                .cached_json(&system, &text, &self.cache)
-                .ok_or(FailureReason::CacheMiss),
-            Some(review) => {
-                // A queued miss can discard the string and recreate it from the
-                // same input without reading a changed working file.
-                self.chain
-                    .complete_with(
-                        &system,
-                        text,
-                        || FileReview::render(language, hunks),
-                        &self.cache,
-                        review,
-                    )
-                    .await
-            }
-        };
-
-        match served {
-            // Rule 6: complete → parse, store in the cache.
-            // Rules 6 and 7 in one arm. Both never-cache rules live in the
-            // `if let` below rather than being split across two arms, where
-            // the `Complete` arm's guard could only ever be true.
-            Ok(served) => {
-                let result = parse_response(hunks, path, &served.extracted);
-                // Cache only a `Complete` response we fully understood. A
-                // truncated one is a prefix, and a body can be valid JSON and
-                // still schema-invalid - a missing `issues` array, a record
-                // with an unknown severity - which yields a file-level
-                // failure. Caching either replays it for the whole TTL
-                // instead of letting the next run ask again.
-                //
-                // `served.key`, never a key computed here: the entry must be
-                // filed under the model that produced it, or a later run with
-                // the head restored gets a hit that never came from the head.
-                //
-                // The write itself is best-effort: a cache failure is a
-                // diagnostic, not a failure of the analysis.
-                if let Extracted::Complete(value) = &served.extracted
-                    && !served.from_cache
-                    && result.failed_files.is_empty()
-                {
-                    let _ = self.cache.put(&served.key, value);
-                }
-                result
-            }
-            // Rule 8: no provider produced an answer → no findings, file in
-            // `failed_files` with every provider's reason. The detail is kept
-            // rather than discarded, so the CLI can render a line the user can
-            // act on.
-            Err(err) => AnalysisResult::failed(path.clone(), err),
+        let system = analysis_prompt(file.language);
+        match self
+            .chain
+            .complete_with(&system, text, || file.render(), &self.cache, review)
+            .await
+        {
+            Ok(served) => self.finish(file, served),
+            Err(err) => AnalysisResult::failed(file.path().to_owned(), err),
         }
+    }
+
+    fn finish(&self, file: &FileReview<'_>, served: Served) -> AnalysisResult {
+        if let Some(chunk) = &file.chunk
+            && !chunk.providers.lock().unwrap().insert(served.provider)
+        {
+            self.chain.providers()[served.provider].record_additional_chunk();
+        }
+        let result = parse_response(file, &served.extracted);
+        // Cache only a `Complete` response we fully understood. A
+        // truncated one is a prefix, and a body can be valid JSON and
+        // still schema-invalid - a missing `issues` array, a record
+        // with an unknown severity - which yields a file-level
+        // failure. Caching either replays it for the whole TTL
+        // instead of letting the next run ask again.
+        //
+        // `served.key`, never a key computed here: the entry must be
+        // filed under the model that produced it, or a later run with
+        // the head restored gets a hit that never came from the head.
+        //
+        // The write itself is best-effort: a cache failure is a
+        // diagnostic, not a failure of the analysis.
+        if let Extracted::Complete(value) = &served.extracted
+            && !served.from_cache
+            && result.failed_files.is_empty()
+        {
+            let _ = self.cache.put(&served.key, value);
+        }
+        result
     }
 
     /// Analyze files and merge results in input order. Live-capable reviews
@@ -225,12 +213,8 @@ impl CodeQualityAnalyzer {
         self.analyze_groups(by_file.iter().map(Vec::as_slice)).await
     }
 
-    /// Analyze selected cache misses without rebuilding the provider chain.
-    ///
-    /// Push-gate and bounded-review modes use this after cache-only preflight.
-    /// It bypasses cache while preserving sticky demotion and backend
-    /// diagnostics, so another process cannot populate an entry between the
-    /// preflight and this call and make a cached verdict count as fresh.
+    /// Force fresh reviews for every part of the selected files. The CLI
+    /// resumes exact preflight misses separately to avoid repeating warm parts.
     pub async fn analyze_files_live(&self, by_file: &[&[Hunk]]) -> AnalysisResult {
         self.analyze_fresh_groups(by_file).await
     }
@@ -310,7 +294,8 @@ impl From<ChainError> for FailureReason {
 /// which let `(Extracted::Truncated(v), false)` compile and report a
 /// truncated file as clean - the single outcome this module exists to
 /// prevent, resting on four call sites agreeing by convention.
-fn parse_response(hunks: &[Hunk], file_path: &Path, extracted: &Extracted) -> AnalysisResult {
+fn parse_response(file: &FileReview<'_>, extracted: &Extracted) -> AnalysisResult {
+    let file_path = file.path();
     let mut result = AnalysisResult::default();
 
     let (value, truncated) = match extracted {
@@ -339,7 +324,7 @@ fn parse_response(hunks: &[Hunk], file_path: &Path, extracted: &Extracted) -> An
     let valid_lines = if issues.is_empty() {
         BTreeSet::new()
     } else {
-        payload::valid_lines(hunks)
+        file.valid_lines()
     };
     let mut failure = truncated.then_some(FailureReason::Truncated);
 

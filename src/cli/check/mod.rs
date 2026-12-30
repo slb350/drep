@@ -306,6 +306,13 @@ pub(crate) async fn run_against(
         semantic::LiveReview::Skip => {}
     }
     llm_result.merge(live_result);
+    // Cached and fresh excerpts may alternate within one file. Report
+    // findings in source order regardless of which part was already warm.
+    if matches!(args.format, crate::cli::OutputFormat::Json) {
+        llm_result.findings.sort_by(|a, b| {
+            (Path::new(&a.file_path), a.line).cmp(&(Path::new(&b.file_path), b.line))
+        });
+    }
 
     let mut failures: BTreeMap<PathBuf, FailureReason> = BTreeMap::new();
     // Union order is the reporting priority: a file that could not be read
@@ -418,7 +425,7 @@ async fn analyzed(
     policy: semantic::Policy,
 ) -> Result<(Deterministic, semantic::Pass, bool)> {
     let semantic = async {
-        let cached = analyzer.analyze_files(&work.by_file).await;
+        let cached = analyzer.start(&work.by_file).await;
         if args.push_gate {
             Ok(semantic::Stage::Deferred(cached))
         } else {
@@ -433,7 +440,7 @@ async fn analyzed(
     let (pass, eligible) = match stage? {
         semantic::Stage::Deferred(cached) => {
             let eligible = push_warm_eligible(
-                &cached,
+                &cached.result,
                 work.read_failures.is_empty(),
                 tool_failures.is_empty(),
                 tool_findings.is_empty(),

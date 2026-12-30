@@ -15,11 +15,11 @@ use crate::analysis::payload::{PAYLOAD_MAX_BYTES, render};
 use crate::analysis::result::FailureReason;
 use crate::diff::hunks::{Hunk, HunkLine};
 use crate::languages;
-use crate::test_support::request_count;
+use crate::test_support::{request_count, server_returning};
 
 use super::support::analyzer_for;
 
-/// One hunk of added lines whose rendered payload is at least `target` bytes.
+/// One hunk with the requested number of added lines.
 ///
 /// Built from added lines rather than a single enormous line so it looks like
 /// a real new file to every layer in between; each line costs its content plus
@@ -38,47 +38,130 @@ fn added_lines_hunk(file_path: &str, lines: usize) -> Vec<Hunk> {
     }]
 }
 
-/// A diff-mode payload over the ceiling fails the file and never reaches the
-/// endpoint.
-///
-/// The request count is the discriminating half: a version that renders the
-/// payload, sends it, and only then complains would still report `TooLarge`,
-/// while having already paid for and leaked the oversized request.
+async fn prompts(server: &MockServer) -> Vec<String> {
+    server
+        .received_requests()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|request| {
+            let body: serde_json::Value = request.body_json().unwrap();
+            let messages = body["messages"].as_array().unwrap();
+            let text = messages.last().unwrap()["content"].as_str().unwrap();
+            assert!(text.len() as u64 <= PAYLOAD_MAX_BYTES);
+            text.to_owned()
+        })
+        .collect()
+}
+
 #[tokio::test]
-async fn an_oversize_diff_payload_fails_the_file_without_calling_the_endpoint() {
-    let server = MockServer::start().await;
-    // No mock is mounted: any request would 404 and surface as a transport
-    // failure, which is a different `FailureReason` than the one asserted.
+async fn trim_context_before_splitting_a_generated_diff() {
+    let server = server_returning(&[r#"{"issues":[
+        {"line":11,"severity":"high","message":"absent context"},
+        {"line":12,"severity":"high","message":"first change"},
+        {"line":15,"severity":"high","message":"last change"}]}"#])
+    .await;
     let (analyzer, _dir) = analyzer_for(&server);
-
-    // ~80 bytes of content plus ~10 of gutter per line.
-    let hunks = added_lines_hunk("src/huge.py", ((PAYLOAD_MAX_BYTES / 80) as usize) + 500);
+    let hunks = [Hunk {
+        file_path: "packages/cli/bundled_docs.blood".into(),
+        old_start: 11,
+        new_start: 11,
+        old_count: 5,
+        new_count: 5,
+        lines: vec![
+            HunkLine::Context("unchanged".repeat(6_666)),
+            HunkLine::Removed("old1".repeat(10_000)),
+            HunkLine::Removed("old2".repeat(10_000)),
+            HunkLine::Added("new1".repeat(10_000)),
+            HunkLine::Added("new2".repeat(10_000)),
+            HunkLine::Context("separator".into()),
+            HunkLine::Removed("old3".repeat(10_000)),
+            HunkLine::Added("new3".repeat(10_000)),
+        ],
+    }];
     let result = analyzer.analyze_file(&hunks).await;
-
-    assert!(
-        result.findings.is_empty(),
-        "an unanalyzed file produces no findings, got {:?}",
-        result.findings
-    );
-    let reason = result
-        .failed_files
-        .get(&PathBuf::from("src/huge.py"))
-        .expect("an oversize payload must fail the file, not skip it");
-    match reason {
-        FailureReason::PayloadTooLarge { bytes, limit } => {
-            assert_eq!(*limit, PAYLOAD_MAX_BYTES);
-            assert!(
-                *bytes > PAYLOAD_MAX_BYTES,
-                "reported size {bytes} must exceed the limit {limit}"
-            );
-        }
-        other => panic!("expected PayloadTooLarge, got {other:?}"),
-    }
+    assert!(result.failed_files.is_empty(), "{:?}", result.failed_files);
+    assert_eq!(result.dropped_out_of_range, 1);
     assert_eq!(
-        request_count(&server).await,
-        0,
-        "an oversize payload must never be sent"
+        result.findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+        [12, 15]
     );
+    let sent = prompts(&server).await;
+    assert_eq!(sent.len(), 1);
+    assert!(sent[0].starts_with("File: packages/cli/bundled_docs.blood\nLanguage: Blood\n"));
+    assert!(!sent[0].contains("unchangedunchanged"));
+    for marker in [
+        "-       | old1",
+        "-       | old2",
+        "+    12 | new1",
+        "+    13 | new2",
+        "-       | old3",
+        "+    15 | new3",
+    ] {
+        assert!(sent[0].contains(marker), "missing {marker}");
+    }
+}
+
+#[tokio::test]
+async fn split_a_single_hunk_without_losing_lines_or_accepting_cross_chunk_findings() {
+    let server = server_returning(&[r#"{"issues":[
+        {"line":1,"severity":"high","message":"first"},
+        {"line":3500,"severity":"high","message":"last"}]}"#])
+    .await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let hunks = added_lines_hunk("src/huge.py", 3500);
+    let result = analyzer.analyze_file(&hunks).await;
+    assert!(result.failed_files.is_empty(), "{:?}", result.failed_files);
+    assert_eq!(result.dropped_out_of_range, 2);
+    assert_eq!(
+        result.findings.iter().map(|f| f.line).collect::<Vec<_>>(),
+        [1, 3500]
+    );
+    let mut sent = prompts(&server).await;
+    assert_eq!(sent.len(), 2);
+    sent.sort_by_key(|text| !text.contains("+     1 | "));
+    let rows = |text: &str| {
+        text.lines()
+            .filter(|s| s.starts_with('+'))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let full = render(languages::detect(Path::new("src/huge.py")).unwrap(), &hunks).unwrap();
+    assert_eq!(
+        sent.iter().flat_map(|s| rows(s)).collect::<Vec<_>>(),
+        rows(&full.text)
+    );
+    assert_eq!(analyzer.chain().providers()[0].served(), 1);
+    let analyzer = analyzer.with_cache_only(true);
+    let cached = analyzer.analyze_file(&hunks).await;
+    assert_eq!(analyzer.chain().providers()[0].served(), 2);
+    assert_eq!(cached.findings, result.findings);
+    assert!(cached.failed_files.is_empty());
+    assert_eq!(request_count(&server).await, 2);
+}
+
+#[tokio::test]
+async fn a_late_unsplittable_line_and_an_oversized_whole_file_fail_before_any_request() {
+    let server = MockServer::start().await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let mut hunks = added_lines_hunk("huge.py", 3500);
+    hunks[0].lines.push(HunkLine::Removed("🦀".repeat(65_536)));
+    let whole = vec![Hunk::whole_file("huge.py".into(), &"x\n".repeat(25_000))];
+    for input in [&hunks, &whole] {
+        let bytes = render(languages::detect(Path::new("huge.py")).unwrap(), input)
+            .unwrap()
+            .text
+            .len() as u64;
+        let result = analyzer.analyze_file(input).await;
+        assert_eq!(
+            result.failed_files.get(Path::new("huge.py")),
+            Some(&FailureReason::PayloadTooLarge {
+                bytes,
+                limit: PAYLOAD_MAX_BYTES
+            })
+        );
+    }
+    assert_eq!(request_count(&server).await, 0);
 }
 
 /// Hunks whose rendered payload is **exactly** `target` bytes.
@@ -229,4 +312,84 @@ async fn invalid_fresh_files_need_no_provider_permit() {
         Some(FailureReason::PayloadTooLarge { .. })
     ));
     assert_eq!(request_count(&server).await, 0);
+}
+
+#[tokio::test]
+async fn excerpts_accept_exact_fit_and_keep_all_rows_across_repeated_splits() {
+    let server = server_returning(&[r#"{"issues":[]}"#]).await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let mut hunks = hunks_rendering_to_exactly("src/wide.py", PAYLOAD_MAX_BYTES);
+    let mut later = hunks[0].clone();
+    later.new_start = 1_000_000;
+    // An extra gutter digit, with one byte less content, then a third part.
+    let width = later.lines[0].content().len() - 1;
+    later.new_count = 2;
+    later.lines = vec![
+        HunkLine::Added("é".repeat(width / 2) + &"z".repeat(width % 2)),
+        HunkLine::Added("tail".into()),
+    ];
+    hunks.insert(0, later);
+    let language = languages::detect(Path::new("src/wide.py")).unwrap();
+    let parts = crate::analysis::payload::chunks(language, &hunks);
+    assert_eq!(parts[0].valid_lines(), [1].into());
+    let result = analyzer.analyze_files_live(&[&hunks]).await;
+    assert!(result.failed_files.is_empty(), "{:?}", result.failed_files);
+    let sent = prompts(&server).await;
+    assert_eq!(sent.len(), 3);
+    // With two parts, counting only repeated answers also yields one file.
+    let provider = &analyzer.chain().providers()[0];
+    assert_eq!(provider.served_requests(), 3);
+    assert_eq!(provider.served(), 1);
+    assert_eq!(
+        sent.iter()
+            .filter(|s| s.len() as u64 == PAYLOAD_MAX_BYTES)
+            .count(),
+        2
+    );
+    assert!(sent.iter().any(|s| s.contains("+1000000 | é")));
+    assert!(sent.iter().any(|s| s.ends_with("+1000001 | tail\n")));
+}
+
+#[tokio::test]
+async fn malformed_chunk_fails_the_file_and_outranks_a_sibling_cache_miss() {
+    use crate::analysis::prompt::build_analysis_prompt;
+
+    let server =
+        server_returning(&[r#"{"issues":[{"line":1,"severity":"high","message":"first"}]}"#]).await;
+    crate::test_support::reply_matching(&server, "brokenbroken", r#"{"issues":false}"#).await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let mut hunks = added_lines_hunk("partial.py", 2);
+    hunks[0].lines = vec![
+        HunkLine::Added("a".repeat(150_000)),
+        HunkLine::Added("broken".repeat(25_000)),
+    ];
+    let result = analyzer.analyze_file(&hunks).await;
+    let path = Path::new("partial.py");
+    assert_eq!(result.findings.len(), 1);
+    assert!(matches!(
+        result.failed_files.get(path),
+        Some(FailureReason::MalformedFinding(_))
+    ));
+    let analyzer = analyzer.with_cache_only(true);
+    let miss = analyzer.analyze_file(&hunks).await;
+    assert_eq!(miss.findings, result.findings);
+    assert_eq!(miss.failed_files.get(path), Some(&FailureReason::CacheMiss));
+
+    let bad = prompts(&server)
+        .await
+        .into_iter()
+        .find(|s| s.contains("brokenbroken"))
+        .unwrap();
+    let system = build_analysis_prompt(languages::detect(path).unwrap());
+    let key = analyzer.chain().providers()[0].cache_key(&analyzer.cache, &system, &bad);
+    analyzer
+        .cache
+        .put(&key, &serde_json::json!({"issues":false}))
+        .unwrap();
+    hunks[0].lines[0] = HunkLine::Added("c".repeat(150_000));
+    let groups = [hunks];
+    let pass = analyzer.start(&groups).await;
+    assert!(!pass.has_misses());
+    assert_eq!(pass.result.failed_files, result.failed_files);
+    assert_eq!(request_count(&server).await, 2);
 }

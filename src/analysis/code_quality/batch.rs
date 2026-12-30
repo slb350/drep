@@ -1,82 +1,220 @@
-//! Restore file boundaries and schedule one analysis per file.
+//! Restore file boundaries, then admit one bounded request at a time.
 
 use std::borrow::Cow;
+use std::sync::Arc;
 
 use futures::future::join_all;
 use futures::stream::{self, StreamExt};
 
-use super::{CodeQualityAnalyzer, FileReview, Review};
-use crate::analysis::result::AnalysisResult;
+use super::{CodeQualityAnalyzer, Excerpt, FileReview, Review, analysis_prompt};
+use crate::analysis::payload;
+use crate::analysis::result::{AnalysisResult, FailureReason};
 use crate::diff::hunks::{Hunk, group_by_file};
+use crate::languages;
+
+/// Keep the ordinary file's first rendering. Excerpts render lazily.
+type Request<'a> = Result<(FileReview<'a>, Option<String>), AnalysisResult>;
+
+fn requests(hunks: &[Hunk]) -> impl Iterator<Item = Request<'_>> {
+    let language = hunks
+        .first()
+        .and_then(|first| languages::detect(&first.file_path));
+    language.into_iter().flat_map(move |language| {
+        let file = FileReview {
+            hunks,
+            language,
+            chunk: None,
+        };
+        let mut chunks = Vec::new();
+        let single = match file.render() {
+            Ok(text) => Some(Ok((file, Some(text)))),
+            Err(reason) => {
+                chunks = payload::chunks(language, hunks);
+                chunks
+                    .is_empty()
+                    .then(|| Err(AnalysisResult::failed(file.path().to_owned(), reason)))
+            }
+        };
+        let mut providers = None;
+        single
+            .into_iter()
+            .chain(chunks.into_iter().map(move |chunk| {
+                Ok((
+                    FileReview {
+                        hunks,
+                        language,
+                        chunk: Some(Excerpt {
+                            content: chunk,
+                            providers: Arc::clone(providers.get_or_insert_with(Arc::default)),
+                        }),
+                    },
+                    None,
+                ))
+            }))
+    })
+}
+
+fn prepare(request: Request<'_>) -> Result<(FileReview<'_>, String), AnalysisResult> {
+    let (file, text) = request?;
+    let text = match text {
+        Some(text) => text,
+        None => file
+            .render()
+            .map_err(|reason| AnalysisResult::failed(file.path().to_owned(), reason))?,
+    };
+    Ok((file, text))
+}
+
+/// A cache miss identifies one immutable excerpt, even though failures and
+/// review limits are reported once per file.
+#[derive(Default)]
+pub(crate) struct Preflight<'a> {
+    pub(crate) result: AnalysisResult,
+    misses: Vec<FileReview<'a>>,
+}
+
+impl Preflight<'_> {
+    pub(crate) fn has_misses(&self) -> bool {
+        !self.misses.is_empty()
+    }
+
+    pub(crate) async fn review(
+        mut self,
+        analyzer: &CodeQualityAnalyzer,
+    ) -> (AnalysisResult, AnalysisResult) {
+        self.result
+            .failed_files
+            .retain(|_, reason| !matches!(reason, FailureReason::CacheMiss));
+        let live = analyzer
+            .fresh(self.misses.into_iter().map(|file| Ok((file, None))))
+            .await;
+        (self.result, live)
+    }
+}
 
 impl CodeQualityAnalyzer {
+    /// CLI input has already been grouped by path. Preserve the exact misses
+    /// until the caller can determine whether a live pass is allowed.
+    pub(crate) async fn start<'a>(&self, groups: &'a [Vec<Hunk>]) -> Preflight<'a> {
+        if self.cache_only {
+            self.cached(groups.iter().map(Vec::as_slice))
+        } else {
+            Preflight {
+                result: self.analyze_files(groups).await,
+                misses: Vec::new(),
+            }
+        }
+    }
+
+    fn cached<'a>(&self, groups: impl Iterator<Item = &'a [Hunk]>) -> Preflight<'a> {
+        let mut pass = Preflight::default();
+        for request in groups.flat_map(requests) {
+            match prepare(request) {
+                Err(result) => pass.result.merge(result),
+                Ok((file, text)) => {
+                    let system = analysis_prompt(file.language);
+                    if let Some(hit) = self.chain.cached_json(&system, &text, &self.cache) {
+                        pass.result.merge(self.finish(&file, hit));
+                    } else {
+                        pass.misses.push(file);
+                    }
+                }
+            }
+        }
+        // A bad cached answer outranks a miss on any sibling excerpt.
+        pass.misses
+            .retain(|file| !pass.result.failed_files.contains_key(file.path()));
+        for file in &pass.misses {
+            pass.result
+                .failed_files
+                .insert(file.path().to_owned(), FailureReason::CacheMiss);
+        }
+        pass
+    }
+
     pub(super) async fn analyze_groups<'a>(
         &self,
         by_file: impl IntoIterator<Item = &'a [Hunk]>,
     ) -> AnalysisResult {
         let groups = partition_hunks(by_file);
-        let mut merged = AnalysisResult::default();
-        let reviews = groups.iter().map(|group| async {
-            match FileReview::prepare(group) {
-                Err(result) => result,
-                Ok(file) => {
-                    self.review_file(file, (!self.cache_only).then_some(Review::PreferCache))
-                        .await
-                }
-            }
-        });
         if self.cache_only {
-            for review in reviews {
-                merged.merge(review.await);
+            return self.cached(groups.iter().map(AsRef::as_ref)).result;
+        }
+        // A warm answer must not wait behind a queued request. Plan each
+        // file inside its future so join_all never buffers all file texts.
+        let reviews = groups.iter().map(|group| async {
+            let mut parts = requests(group).map(|request| async move {
+                match prepare(request) {
+                    Err(result) => result,
+                    Ok((file, text)) => self.review_file(&file, text, Review::PreferCache).await,
+                }
+            });
+            let Some(first) = parts.next() else {
+                return AnalysisResult::default();
+            };
+            let Some(second) = parts.next() else {
+                return first.await;
+            };
+            let mut result = AnalysisResult::default();
+            for part in join_all([first, second].into_iter().chain(parts)).await {
+                result.merge(part);
             }
-        } else {
-            // A warm answer must not wait behind a queued request.
-            for result in join_all(reviews).await {
-                merged.merge(result);
-            }
+            result
+        });
+        let mut merged = AnalysisResult::default();
+        for result in join_all(reviews).await {
+            merged.merge(result);
         }
         merged
     }
 
-    /// Finish local outcomes in the producer. Only files with an active
-    /// provider permit belong in the concurrent queue.
     async fn prepare_fresh<'a>(
         &'a self,
-        group: &'a [Hunk],
-    ) -> Result<(FileReview<'a>, Review<'a>), AnalysisResult> {
-        let file = FileReview::prepare(group)?;
+        request: Request<'a>,
+    ) -> Result<(FileReview<'a>, String, Review<'a>), AnalysisResult> {
+        let (file, text) = prepare(request)?;
         let review = self.chain.admit_fresh().await;
         if matches!(review, Review::Admitted(_)) {
-            Ok((file, review))
+            Ok((file, text, review))
         } else {
-            // Replay the terminal failure in order without queueing another
-            // rendered prompt behind earlier completions.
-            Err(self.review_file(file, Some(review)).await)
+            Err(self.review_file(&file, text, review).await)
         }
     }
 
     pub(super) async fn analyze_fresh_groups(&self, by_file: &[&[Hunk]]) -> AnalysisResult {
         let groups = partition_hunks(by_file.iter().copied());
-        let mut results = Vec::with_capacity(groups.len());
-        results.resize_with(groups.len(), AnalysisResult::default);
-        // Only the next file waits to enter the chain. Once admitted it
-        // can move to a fallback without occupying a slot on the primary.
-        stream::iter(groups.iter().zip(&mut results))
-            .filter_map(|(group, slot)| async move {
-                match self.prepare_fresh(group).await {
-                    Ok((file, review)) => Some((file, slot, review)),
+        self.fresh(groups.iter().flat_map(|group| requests(group)))
+            .await
+    }
+
+    async fn fresh<'a>(&'a self, requests: impl Iterator<Item = Request<'a>>) -> AnalysisResult {
+        // `then` admits one request at a time. Only admitted work runs
+        // concurrently, with provider permits bounding actual concurrency.
+        let mut slots = Vec::new();
+        let completed = stream::iter(requests)
+            .then(|request| self.prepare_fresh(request))
+            .filter_map(|admitted| {
+                let index = slots.len();
+                let task = match admitted {
+                    Ok((file, text, review)) => {
+                        slots.push(AnalysisResult::default());
+                        Some(async move { (index, self.review_file(&file, text, review).await) })
+                    }
                     Err(result) => {
-                        *slot = result;
+                        slots.push(result);
                         None
                     }
-                }
+                };
+                futures::future::ready(task)
             })
-            .for_each_concurrent(None, |(file, slot, review)| async move {
-                *slot = self.review_file(file, Some(review)).await;
-            })
+            .buffer_unordered(usize::MAX)
+            .collect::<Vec<_>>()
             .await;
+        for (index, result) in completed {
+            slots[index] = result;
+        }
         let mut merged = AnalysisResult::default();
-        for result in results {
+        for result in slots {
             merged.merge(result);
         }
         merged
@@ -129,7 +267,10 @@ mod tests {
         let group = [Hunk::whole_file(PathBuf::from("one.py"), "x = 1\n")];
         let failed = analyzer.analyze_files_live(&[&group]).await;
         assert!(analyzer.chain().providers()[0].is_down());
-        let Err(local) = analyzer.prepare_fresh(&group).await else {
+        let Err(local) = analyzer
+            .prepare_fresh(super::requests(&group).next().unwrap())
+            .await
+        else {
             panic!("a demoted chain queued a rendered prompt without a permit");
         };
         assert_eq!(local.failed_files, failed.failed_files);

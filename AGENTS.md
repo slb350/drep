@@ -738,8 +738,11 @@ comes back.
   convention alone.
 - **Two size ceilings, deliberately separate.**
   `analysis::payload::PAYLOAD_MAX_BYTES` is checked against the *rendered
-  payload* in `code_quality::analyze_file`, so it holds for every input mode,
-  and it is the authority on "too large to analyze".
+  payload* of each request. Oversized diffs omit context, then split at
+  complete changed lines. Size every part before sending any, validate
+  findings against that part alone and retry only preflight misses under
+  one round reservation. Whole-file input and indivisible lines still fail
+  above the limit. See `docs/technical-design.md` for cache and failure rules.
   `cli::check::input::READ_MAX_BYTES` only stops `read_to_string` pulling a
   pathological file into memory in paths mode. One constant for both made the
   reported byte count depend on which path measured it, hence the split

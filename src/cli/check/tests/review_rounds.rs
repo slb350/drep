@@ -124,6 +124,49 @@ async fn tattooer_warning_warms_and_reconnects_without_spending_a_round() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn split_diff_reviews_only_the_changed_chunk_and_charges_only_fresh_blockers() {
+    use crate::test_support::{reply_matching, request_count};
+
+    let (dir, server) =
+        setup_mock(r#"{"issues":[{"line":2,"severity":"info","message":"second"}]}"#).await;
+    reply_matching(&server, "var first_payload", WARNING).await;
+    let root = dir.path();
+    let base = commit_pet(root, 0);
+    let change = |first, version| {
+        let data = "x".repeat(150_000);
+        let source =
+            format!("var first_payload := \"{first}{data}\"\nvar second := \"{version}{data}\"\n");
+        std::fs::write(root.join("bundle.gd"), source).unwrap();
+        crate::test_support::git_add(root, "bundle.gd");
+        git_output(root, &["commit", "-m", "update bundle"]);
+        git_head(root)
+    };
+
+    let first = change(1, 1);
+    let cold = push(root, &base, &first, "--push-gate", "warning", 1);
+    assert_eq!(cold["review"]["round"], 1);
+    assert_eq!(request_count(&server).await, 2);
+
+    let second = change(1, 2);
+    let partial = push(root, &base, &second, "--push-gate", "warning", 1);
+    assert!(partial["review"].is_null());
+    assert_eq!(request_count(&server).await, 3);
+    let cached = push(root, &base, &second, "--cache-only", "warning", 1);
+    assert_eq!(request_count(&server).await, 3);
+    let third = change(2, 2);
+    let reverse = push(root, &base, &third, "--push-gate", "warning", 1);
+    assert_eq!(reverse["review"]["round"], 2);
+    assert_eq!(request_count(&server).await, 4);
+    for verdict in [cold, partial, cached, reverse] {
+        assert_eq!(verdict["providers"][0]["files"], 1);
+        assert_eq!(verdict["findings"].as_array().unwrap().len(), 2);
+        assert_eq!(verdict["findings"][0]["line"], 1);
+        assert_eq!(verdict["findings"][1]["line"], 2);
+        assert!(verdict["unanalyzed"].as_array().unwrap().is_empty());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn only_a_complete_passing_cache_hit_clears_the_same_base() {
     let (dir, server) = setup_mock(WARNING).await;
     let root = dir.path();

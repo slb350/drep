@@ -104,7 +104,7 @@ To adopt drep through [pre-commit](https://pre-commit.com) instead:
 ```yaml
 repos:
   - repo: https://github.com/slb350/drep
-    rev: v3.3.0
+    rev: v3.3.1
     hooks:
       - id: drep-check-push   # pre-push: what the push touches
       # - id: drep-check      # pre-commit: staged files
@@ -154,6 +154,12 @@ Exit 2 is the one that matters. An unreachable endpoint, a file too large for
 the model, a configured tool that is not installed, a repository whose site
 policy refuses semantic review: none of those are a pass, and a gate that
 reports them as one is worse than no gate.
+
+Each review request can carry up to 256 KiB of rendered code. If a diff
+exceeds that limit, drep drops unchanged context and splits the changes
+across requests as needed. Every added and removed line stays intact. A
+single changed line that cannot fit with its header and gutter, or a
+whole-file check over the limit, still exits 2.
 
 ## What will run here
 

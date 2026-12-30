@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use wiremock::matchers::{body_string_contains, method, path};
+use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::analysis::code_quality::CodeQualityAnalyzer;
@@ -25,12 +25,7 @@ use crate::test_support::{
 const FINDING: &str = r#"{"issues":[{"line":100,"severity":"high","message":"reviewed"}]}"#;
 
 async fn mount_file_reply(server: &MockServer, file: &str, body: &str) {
-    Mock::given(method("POST"))
-        .and(path("/v1/chat/completions"))
-        .and(body_string_contains(format!("src/{file}")))
-        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
-        .mount(server)
-        .await;
+    crate::test_support::reply_matching(server, &format!("src/{file}"), body).await;
 }
 
 /// Criterion 21: `analyze_files` merges findings across files and **unions**

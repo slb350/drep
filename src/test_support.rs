@@ -154,6 +154,17 @@ pub(crate) async fn mount_sse(server: &MockServer, template: ResponseTemplate) {
         .await;
 }
 
+/// Override the default response for prompts containing a particular marker.
+pub(crate) async fn reply_matching(server: &MockServer, marker: &str, body: &str) {
+    Mock::given(method("POST"))
+        .and(path("/v1/chat/completions"))
+        .and(wiremock::matchers::body_string_contains(marker))
+        .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
+        .with_priority(1)
+        .mount(server)
+        .await;
+}
+
 /// A server answering `GET route` with `status` and `body` as JSON.
 pub(crate) async fn json_server(route: &str, status: u16, body: &str) -> MockServer {
     let server = MockServer::start().await;

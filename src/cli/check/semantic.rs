@@ -7,7 +7,7 @@ use anyhow::Result;
 use super::CheckArgs;
 use super::input::Work;
 use super::review_budget::{Budget, Claim, Reservation};
-use crate::analysis::code_quality::CodeQualityAnalyzer;
+use crate::analysis::code_quality::{CodeQualityAnalyzer, Preflight};
 use crate::analysis::result::{AnalysisResult, FailureReason};
 use crate::config::site::Refusal;
 
@@ -23,8 +23,8 @@ pub(super) enum LiveReview {
 
 /// The semantic leg either stops after cache preflight so a push gate can
 /// inspect deterministic eligibility, or completes its permitted live pass.
-pub(super) enum Stage {
-    Deferred(AnalysisResult),
+pub(super) enum Stage<'a> {
+    Deferred(Preflight<'a>),
     Complete(Box<Pass>),
 }
 
@@ -55,32 +55,12 @@ pub(super) async fn complete(
     work: &Work,
     analyzer: &CodeQualityAnalyzer,
     policy: Policy,
-    mut cached: AnalysisResult,
+    mut cached: Preflight<'_>,
     allow_live: bool,
 ) -> Result<Pass> {
-    if !allow_live || args.cache_only {
-        return Ok(Pass::cached(cached));
+    if !allow_live || args.cache_only || !cached.has_misses() {
+        return Ok(Pass::cached(cached.result));
     }
-    let misses: Vec<&[_]> = work
-        .by_file
-        .iter()
-        .filter(|hunks| {
-            hunks.first().is_some_and(|first| {
-                matches!(
-                    cached.failed_files.get(&first.file_path),
-                    Some(FailureReason::CacheMiss)
-                )
-            })
-        })
-        .map(Vec::as_slice)
-        .collect();
-    if misses.is_empty() {
-        return Ok(Pass::cached(cached));
-    }
-    let paths = misses
-        .iter()
-        .filter_map(|hunks| hunks.first())
-        .map(|first| &first.file_path);
     let (live_review, budget) = if !policy.authoritative || args.unlimited_reviews {
         (LiveReview::Unbounded, None)
     } else {
@@ -88,29 +68,25 @@ pub(super) async fn complete(
         match budget.claim()? {
             Claim::Reserved(reservation) => (LiveReview::Reserved(reservation), Some(budget)),
             Claim::LimitReached { completed, limit } => {
-                for path in paths {
-                    cached.failed_files.insert(
-                        path.clone(),
-                        FailureReason::ReviewLimit { completed, limit },
-                    );
+                for reason in cached.result.failed_files.values_mut() {
+                    if matches!(reason, FailureReason::CacheMiss) {
+                        *reason = FailureReason::ReviewLimit { completed, limit };
+                    }
                 }
-                return Ok(Pass::cached(cached));
+                return Ok(Pass::cached(cached.result));
             }
         }
     };
-    for path in paths {
-        cached.failed_files.remove(path);
-    }
     let served = || {
         analyzer
             .chain()
             .providers()
             .iter()
-            .map(|provider| provider.served())
+            .map(|provider| provider.served_requests())
             .sum()
     };
     let before = served();
-    let live = analyzer.analyze_files_live(&misses).await;
+    let (cached, live) = cached.review(analyzer).await;
 
     Ok(Pass {
         cached,

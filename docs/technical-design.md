@@ -161,10 +161,13 @@ semantic miss becomes `ReviewLimit` and exits 2 without contacting a provider.
 Once reserved, the selected misses bypass cache so a concurrently published
 cache entry cannot be counted as this process's fresh response.
 
-Cache-only preflight processes one file at a time. For fresh reviews the
-producer validates one file, then waits for a permit on the first eligible
-provider before preparing the next. Empty, unsupported and oversized inputs
-need no permits. Each attempt releases its permit before failover. A batch of
+Cache-only preflight processes one request at a time. A partially cached
+diff keeps its cached findings and sends only missing parts for fresh
+review under the same reservation. Provider reports count a file once
+per provider, including when the answers span cache and live passes.
+The producer validates each request, then waits for a permit on the first
+eligible provider before preparing the next. Empty, unsupported and
+unsplittable inputs need no permits. Each attempt releases its permit before failover. A batch of
 unparseable replies can therefore wait on a slower fallback while the
 primary handles new files. Results merge in input order.
 
@@ -229,8 +232,12 @@ decision. Missing, partial or non-UTF-8 hook context fails instead of silently
 falling back to paths mode.
 
 Two size ceilings, deliberately separate. `analysis::payload::PAYLOAD_MAX_BYTES`
-(256 KiB) is checked against the rendered payload, so it holds for every input
-mode and is the authority on "too large to analyze".
+(256 KiB) applies to the rendered code in each request, including headers
+and gutters. Diffs that fit retain their original context and cache keys.
+On overflow, drep omits unchanged lines and packs the additions and
+removals in file order, splitting only between lines. It sizes all rows
+before sending any part. Whole-file scans and diffs with even one changed
+line too large to fit alone fail with `PayloadTooLarge`.
 `cli::check::input::READ_MAX_BYTES` (8 MiB) only stops `read_to_string` pulling
 a pathological file into memory. A file too large for the model is still
 linted, through `Work::lint_only`.
@@ -245,7 +252,9 @@ derive a line number from an `@@` header, and a finding on a line outside
 `Payload::valid_lines` is dropped rather than clamped to the nearest one.
 The analyzer builds the set only when a response contains issues. Both
 rendering and validation use the hunk's new-file line numbers, including
-context lines. The public renderer still returns the set alongside its text.
+context lines. For split diffs validation is local to each part. A failed
+part leaves the file unanalyzed even if another part produced findings.
+The public renderer still returns the set alongside its text.
 
 ### The chain
 

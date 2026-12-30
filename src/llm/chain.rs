@@ -94,8 +94,10 @@ pub struct Provider {
     /// hitting the same dead endpoint should record the first reason, not race
     /// to overwrite it.
     down: OnceLock<LlmError>,
-    /// How many files this provider answered, cache hits included.
+    /// How many requests this provider answered, cache hits included.
     served: AtomicUsize,
+    /// Only split files can account for more than one answer in a check.
+    additional_chunks: AtomicUsize,
 }
 
 impl Provider {
@@ -119,16 +121,22 @@ impl Provider {
         &self.limiter
     }
 
-    /// How many files this provider answered.
-    ///
-    /// Counted here rather than carried out through the analysis result and
-    /// rejoined against the chain later: the chain already knows who answered,
-    /// it is already shared for the whole process, and it already holds
-    /// per-provider interior-mutable state. A cache hit counts — the answer
-    /// still originated with that provider, and the user's code was still
-    /// reviewed by that model.
+    /// Files answered by this provider, counting cached answers and grouping
+    /// parts of the same review even across cache preflight and live work.
     pub fn served(&self) -> usize {
+        // Observe the corresponding answer before subtracting its duplicate,
+        // even when a caller samples this counter while reviews are in flight.
+        let extra = self.additional_chunks.load(Ordering::Acquire);
+        self.served_requests() - extra
+    }
+
+    /// Fresh activity must remain observable even for a partially cached file.
+    pub(crate) fn served_requests(&self) -> usize {
         self.served.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn record_additional_chunk(&self) {
+        self.additional_chunks.fetch_add(1, Ordering::Release);
     }
 
     /// Whether this provider has been demoted for the rest of the run.
@@ -184,6 +192,7 @@ impl Provider {
             limiter: Limiter::new(max_concurrent),
             down: OnceLock::new(),
             served: AtomicUsize::new(0),
+            additional_chunks: AtomicUsize::new(0),
         }
     }
 }
@@ -314,6 +323,7 @@ impl ProviderChain {
                 limiter: Limiter::new(cfg.max_concurrent),
                 down: OnceLock::new(),
                 served: AtomicUsize::new(0),
+                additional_chunks: AtomicUsize::new(0),
             });
         }
         Ok(Self { providers })

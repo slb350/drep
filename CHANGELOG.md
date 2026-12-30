@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.1] - 2026-12-30
+
+### Fixed
+
+- Oversized diffs now drop unchanged context and, when necessary, split
+  into requests of at most 256 KiB. Drep preserves every changed line,
+  reuses cached parts and reports a file as reviewed only when all parts
+  succeed.
+
 ## [3.3.0] - 2026-12-30
 
 ### Added
@@ -2022,7 +2031,8 @@ LLM for review, and gates commits and pushes on the result. That is all it does.
 - Python, JavaScript, TypeScript, Go and Rust are all first-class. Adding a
   language is an entry in one table.
 
-[Unreleased]: https://github.com/slb350/drep/compare/v3.3.0...HEAD
+[Unreleased]: https://github.com/slb350/drep/compare/v3.3.1...HEAD
+[3.3.1]: https://github.com/slb350/drep/compare/v3.3.0...v3.3.1
 [3.3.0]: https://github.com/slb350/drep/compare/v3.2.4...v3.3.0
 [3.2.4]: https://github.com/slb350/drep/compare/v3.2.3...v3.2.4
 [3.2.3]: https://github.com/slb350/drep/compare/v3.2.2...v3.2.3

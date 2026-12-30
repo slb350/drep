@@ -460,4 +460,21 @@ fn successful_compilation_suppresses_only_explicit_compile_failure_claims() {
     );
 }
 
-// ---------- shared helpers ----------
+// ---------- JSON order ----------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn json_findings_follow_path_components_before_line_numbers() {
+    let (dir, server) =
+        setup_mock(r#"{"issues":[{"line":1,"severity":"high","message":"check"}]}"#).await;
+    let root = dir.path();
+    crate::test_support::write_drep_toml(root, &format!("{}/v1", server.uri()));
+    std::fs::create_dir(root.join("a")).unwrap();
+    for path in ["a/file.gd", "a.gd"] {
+        std::fs::write(root.join(path), "var flag = true\n").unwrap();
+    }
+    let output = run_drep(root, &["check", "--format", "json", "a.gd", "a/file.gd"]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["findings"][0]["file"], "a/file.gd");
+    assert_eq!(value["findings"][1]["file"], "a.gd");
+}
