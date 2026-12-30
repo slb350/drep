@@ -104,7 +104,7 @@ To adopt drep through [pre-commit](https://pre-commit.com) instead:
 ```yaml
 repos:
   - repo: https://github.com/slb350/drep
-    rev: v3.2.4
+    rev: v3.3.0
     hooks:
       - id: drep-check-push   # pre-push: what the push touches
       # - id: drep-check      # pre-commit: staged files
@@ -215,12 +215,27 @@ Three rules decide what runs:
 | Lua | `.lua` | luacheck |
 | GDScript | `.gd` | gdlint (opt-in) |
 | Godot Shader | `.gdshader` `.gdshaderinc` | none |
+| [Blood](https://blood-lang.org/) | `.blood` | blood lint, Bandage (opt-in) |
 
 A language is matched on file extension, and on the whole file name for the
 files that have no extension - `Dockerfile`, `Gemfile`, `Rakefile`. Extension
 wins where both could match, so `Dockerfile.ts` is TypeScript. Docker's names
 also claim their dotted variants (`Dockerfile.dev`, `Containerfile.prod`),
 the per-environment family multi-image layouts produce.
+
+Blood review covers source, tests, scripts and the `package.blood` and
+`workspace.blood` manifests. A standalone script gets semantic review.
+In a Blood project, Drep runs `blood lint --json --frozen` once per
+workspace or standalone package. This includes the compiler checks that
+precede lint. Install the project's pinned toolchain first. Drep disables
+automatic toolchain installation. If an older compiler refuses frozen
+mode because its store is missing or stale, run `blood check` in the
+project and retry.
+
+Add `bandage.toml` to opt into `bandage --format sarif`. As with other
+deterministic tools, all reported findings on selected files block,
+including advice. A compiler error that prevents linting also blocks
+when it points to a caller outside the selection.
 
 Godot support starts in v3.2.0. Pin pre-commit to v3.2.0 or later for
 GDScript and Godot Shader coverage. The manifest

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.3.0] - 2026-12-30
+
+### Added
+
+- Review Blood sources and manifests in named, directory, staged and
+  push checks. Blood projects now require `blood` on PATH. Drep runs
+  frozen lint with compiler diagnostics and also runs Bandage when
+  `bandage.toml` is present.
+
 ## [3.2.4] - 2026-12-29
 
 ### Changed
@@ -2013,7 +2022,8 @@ LLM for review, and gates commits and pushes on the result. That is all it does.
 - Python, JavaScript, TypeScript, Go and Rust are all first-class. Adding a
   language is an entry in one table.
 
-[Unreleased]: https://github.com/slb350/drep/compare/v3.2.4...HEAD
+[Unreleased]: https://github.com/slb350/drep/compare/v3.3.0...HEAD
+[3.3.0]: https://github.com/slb350/drep/compare/v3.2.4...v3.3.0
 [3.2.4]: https://github.com/slb350/drep/compare/v3.2.3...v3.2.4
 [3.2.3]: https://github.com/slb350/drep/compare/v3.2.2...v3.2.3
 [3.2.2]: https://github.com/slb350/drep/compare/v3.2.1...v3.2.2

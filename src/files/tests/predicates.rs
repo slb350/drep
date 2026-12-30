@@ -60,6 +60,7 @@ const REGISTERED_EXTENSIONS: &[&str] = &[
     ".gd",
     ".gdshader",
     ".gdshaderinc",
+    ".blood",
 ];
 
 #[test]

@@ -15,7 +15,7 @@
   entry: drep check --staged
   language: rust
   pass_filenames: false
-  files: &sources '(?i)(?:\.[\x00-\x20\x7f]*(?:py|js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|go|rs|java|kt|kts|scala|sc|groovy|gradle|sh|bash|swift|c|h|cpp|hpp|cc|hh|cxx|hxx|cs|rb|rake|gemspec|php|tf|tfvars|ex|exs|sql|dockerfile|lua|gd|gdshader|gdshaderinc)|(?:^|/)[\x00-\x20\x7f]*(?:Gemfile|Rakefile|(?:Dockerfile|Containerfile)(?:\.[^/]+)?))[\x00-\x20\x7f]*$'
+  files: &sources '(?i)(?:\.[\x00-\x20\x7f]*(?:py|js|jsx|mjs|cjs|ts|tsx|mts|cts|vue|svelte|go|rs|java|kt|kts|scala|sc|groovy|gradle|sh|bash|swift|c|h|cpp|hpp|cc|hh|cxx|hxx|cs|rb|rake|gemspec|php|tf|tfvars|ex|exs|sql|dockerfile|lua|gd|gdshader|gdshaderinc|blood)|(?:^|/)[\x00-\x20\x7f]*(?:Gemfile|Rakefile|(?:Dockerfile|Containerfile)(?:\.[^/]+)?))[\x00-\x20\x7f]*$'
 
 - id: drep-check-push
   name: drep code quality check (pre-push)

@@ -21,6 +21,7 @@
 //! Every ecosystem's statics are re-exported from here so the module path a
 //! consumer uses (`definitions::RUFF`) is unchanged by the split.
 
+mod blood;
 mod c_family;
 mod docker;
 mod elixir;
@@ -38,6 +39,7 @@ mod sql;
 mod swift;
 mod terraform;
 
+pub use blood::{BANDAGE, BLOOD, BLOOD_LINT};
 pub use c_family::{C, CPP, CPPCHECK, CSHARP, DOTNET_FORMAT};
 pub use docker::{DOCKER, HADOLINT};
 pub use elixir::{CREDO, ELIXIR};
@@ -99,6 +101,7 @@ pub(crate) static ALL_LANGUAGES: LazyLock<Vec<&'static LanguageSupport>> = LazyL
         docker::FAMILY,
         lua::FAMILY,
         godot::FAMILY,
+        blood::FAMILY,
     ]
     .concat()
 });

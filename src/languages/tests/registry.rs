@@ -199,6 +199,7 @@ fn all_languages_returns_every_registered_language() {
             "lua",
             "gdscript",
             "godot_shader",
+            "blood",
         ]
     );
 }

@@ -143,7 +143,8 @@ async fn list(
         .iter()
         .map(|arg| arg.to_string())
         .chain(directories.cloned());
-    let output = match run_bounded(go, args, workspace_root, deadline).await {
+    let command = tokio::process::Command::new(go);
+    let output = match run_bounded(command, args, workspace_root, deadline).await {
         Ok(output) => output,
         Err(Bounded::Failed(err)) => return Err(format!("go list could not be executed: {err}")),
         Err(Bounded::TimedOut) => return Err("go list timed out".to_owned()),

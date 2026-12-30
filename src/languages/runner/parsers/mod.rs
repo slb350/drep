@@ -24,6 +24,7 @@ use crate::analysis::findings::Finding;
 use crate::languages::runner::ToolOutputError;
 use crate::languages::spec::{OutputFormat, ToolSpec};
 
+mod blood;
 mod cargo;
 mod credo;
 mod gdlint;
@@ -51,6 +52,7 @@ pub fn parse_output(
     root_name: &str,
 ) -> Result<Vec<Finding>, ToolOutputError> {
     match spec.output_format {
+        OutputFormat::Blood => blood::parse(output),
         OutputFormat::Gdlint => gdlint::parse(output),
         OutputFormat::Lines => Ok(lines::parse_lines(spec, output)),
         OutputFormat::Json => json::parse_json(spec, output, root_name),

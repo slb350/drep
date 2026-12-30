@@ -23,8 +23,9 @@ use tokio::process::Command;
 use tokio::time::Instant;
 
 use crate::analysis::findings::Finding;
+use crate::languages::definitions::BLOOD_LINT;
 use crate::languages::spec::{
-    DEFAULT_TOOL_TIMEOUT_SECS, DiagnosticsStream, ToolArguments, ToolSpec,
+    DEFAULT_TOOL_TIMEOUT_SECS, DiagnosticsStream, OutputFormat, ToolArguments, ToolSpec,
 };
 
 mod ancestry;
@@ -356,7 +357,11 @@ async fn execute(
     directories: &[String],
     deadline: Instant,
 ) -> ToolOutcome {
-    let output = match run_bounded(executable, args, workspace_root, deadline).await {
+    let mut command = Command::new(executable);
+    if spec.name == BLOOD_LINT.name {
+        command.env("BLOOD_TOOLCHAIN_AUTO", "0");
+    }
+    let output = match run_bounded(command, args, workspace_root, deadline).await {
         Ok(output) => output,
         Err(Bounded::Failed(err)) => {
             return ToolOutcome::unavailable(
@@ -424,12 +429,11 @@ async fn execute(
         Ok(findings)
             if findings.is_empty()
                 && !output.status.success()
-                && spec.output_format.skips_unmatched_input() =>
+                && (spec.output_format.skips_unmatched_input()
+                    || spec.output_format == OutputFormat::Blood) =>
         {
-            // Exited non-zero and every line it did produce was dropped by a
-            // parser that skips what it cannot match: the run failed in a
-            // shape the parser does not know. The unmatched lines are the
-            // diagnostic, so they become the detail.
+            // A line parser may have skipped every diagnostic. Blood's
+            // empty JSON report also cannot explain a failing exit.
             ToolOutcome::unavailable(
                 spec,
                 format!(
@@ -463,16 +467,15 @@ pub(super) enum Bounded {
     TimedOut,
 }
 
-/// Run `program` with `args` from `cwd`, stdin closed and both streams captured, killing it if it is still running at `deadline`.
+/// Run `command` with `args` from `cwd`, stdin closed and both streams captured, killing it if it is still running at `deadline`.
 ///
 /// `wait_with_output` drains both pipes into buffers before returning, and rejects on any IO error from the spawn or the read. `kill_on_drop` is what kills the process when the deadline drops that future.
 pub(super) async fn run_bounded(
-    program: impl AsRef<OsStr>,
+    mut command: Command,
     args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     cwd: &Path,
     deadline: Instant,
 ) -> Result<Output, Bounded> {
-    let mut command = Command::new(program);
     command.args(args);
     command.current_dir(cwd);
     command.stdin(Stdio::null());

@@ -5,6 +5,7 @@
 //! cargo never compiled them and appending invalid Rust did not fail the
 //! build. If you add a file here, declare it here.
 
+mod parsers_blood;
 mod parsers_cargo;
 mod parsers_credo;
 mod parsers_gdlint;

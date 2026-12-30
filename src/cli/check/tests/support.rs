@@ -12,6 +12,17 @@ use crate::analysis::result::FailureReason;
 use crate::cli::OutputFormat;
 use crate::cli::check::{CheckArgs, CheckOutcome, ProviderUse, render};
 
+/// A Git repository with a local semantic reviewer that reports no issues.
+pub(super) async fn review_project() -> (tempfile::TempDir, wiremock::MockServer) {
+    use crate::test_support::{git_init, server_returning, write_drep_toml};
+
+    let dir = tempfile::tempdir().unwrap();
+    git_init(dir.path());
+    let server = server_returning(&[r#"{"issues":[]}"#]).await;
+    write_drep_toml(dir.path(), &format!("{}/v1", server.uri()));
+    (dir, server)
+}
+
 /// Build the common paths-mode check arguments used across orchestration tests.
 pub(super) fn check_args(paths: Vec<PathBuf>, fail_on: Option<Severity>) -> CheckArgs {
     CheckArgs {

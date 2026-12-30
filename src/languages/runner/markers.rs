@@ -5,6 +5,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use super::ancestry::{absolute, ancestors_within};
+use crate::languages::definitions::BLOOD_LINT;
 use crate::languages::matches_extension;
 use crate::languages::spec::ToolSpec;
 
@@ -28,8 +29,12 @@ pub fn is_configured(spec: &ToolSpec, root: &Path) -> bool {
 /// returns, so the first declared match wins. When a spec declares multiple
 /// `*.ext` globs (such as `*.sln` and `*.csproj`), `root` is read at most once.
 pub(crate) fn configured_marker(spec: &ToolSpec, root: &Path) -> Option<String> {
+    first_marker(spec.config_files, root)
+}
+
+fn first_marker(markers: &[&str], root: &Path) -> Option<String> {
     let mut entries: Option<Vec<OsString>> = None;
-    for name in spec.config_files {
+    for name in markers {
         let Some(extension) = marker_glob_extension(name) else {
             if root.join(name).exists() {
                 return Some((*name).to_owned());
@@ -88,7 +93,19 @@ impl ConfigCache {
             &self.repository_root.join(file)
         };
         let parent = file.parent()?;
-        let roots = self.roots.entry(spec.config_files).or_default();
+        // Blood resolves member diagnostics from the enclosing workspace,
+        // even when launched in the directory containing package.blood.
+        if spec.config_files == BLOOD_LINT.config_files {
+            return spec
+                .config_files
+                .chunks(1)
+                .find_map(|group| self.nearest(group, parent));
+        }
+        self.nearest(spec.config_files, parent)
+    }
+
+    fn nearest(&mut self, markers: &'static [&'static str], parent: &Path) -> Option<PathBuf> {
+        let roots = self.roots.entry(markers).or_default();
         if let Some(cached) = roots.get(parent) {
             return cached.clone();
         }
@@ -102,7 +119,7 @@ impl ConfigCache {
                 found = cached.clone();
                 break;
             }
-            if is_configured(spec, &directory) {
+            if first_marker(markers, &directory).is_some() {
                 found = Some(directory.clone());
             }
             visited.push(directory);

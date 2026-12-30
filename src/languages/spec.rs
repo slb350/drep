@@ -38,6 +38,7 @@ pub enum OutputFormat {
     Sqlfluff,
     Msbuild,
     Gdlint,
+    Blood,
 }
 
 impl OutputFormat {

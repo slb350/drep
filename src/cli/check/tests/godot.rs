@@ -3,18 +3,8 @@
 use std::fs;
 use std::path::Path;
 
-use super::support::run_drep;
-use crate::test_support::{
-    git_add, git_commit_all, git_init, git_output, request_count, server_returning, write_drep_toml,
-};
-
-async fn project() -> (tempfile::TempDir, wiremock::MockServer) {
-    let dir = tempfile::tempdir().unwrap();
-    git_init(dir.path());
-    let server = server_returning(&[r#"{"issues":[]}"#]).await;
-    write_drep_toml(dir.path(), &format!("{}/v1", server.uri()));
-    (dir, server)
-}
+use super::support::{review_project, run_drep};
+use crate::test_support::{git_add, git_commit_all, git_output, request_count};
 
 fn check(root: &Path, args: &[&str], code: i32) {
     let output = run_drep(root, args);
@@ -23,7 +13,7 @@ fn check(root: &Path, args: &[&str], code: i32) {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn godot_named_file_and_mixed_scan_use_distinct_prompts() {
-    let (dir, server) = project().await;
+    let (dir, server) = review_project().await;
     let root = dir.path();
     fs::create_dir(root.join(".godot")).unwrap();
     for (name, text) in [
@@ -102,7 +92,7 @@ async fn godot_named_file_and_mixed_scan_use_distinct_prompts() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn godot_staged_and_head_diffs_review_only_the_selected_hunks() {
-    let (dir, server) = project().await;
+    let (dir, server) = review_project().await;
     let root = dir.path();
     let path = root.join("hero.gd");
     let source = |n| {
@@ -131,7 +121,7 @@ async fn godot_staged_and_head_diffs_review_only_the_selected_hunks() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn godot_push_gate_warms_only_the_explicit_non_head_tip() {
-    let (dir, server) = project().await;
+    let (dir, server) = review_project().await;
     let root = dir.path();
     git_commit_all(root, "base");
     git_output(root, &["checkout", "-b", "feature"]);

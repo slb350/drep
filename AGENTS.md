@@ -1049,6 +1049,9 @@ comes back.
   hand the remaining findings to the user instead of bypassing the limit.
   Review-cycle state lives under the current worktree's Git directory, never
   in the content-addressed response cache.
+- **Blood diagnostics are workspace-relative.** Resolve `workspace.blood`
+  before member manifests. Keep compiler rejections distinct from ordinary
+  lint findings and test both shapes against the [Blood parser](src/languages/runner/parsers/blood.rs).
 - **Godot scripts and shaders are distinct review languages.** See
   [the language registry](src/languages/definitions/godot.rs). Keep the
   engine cache out of named, Git and walked Godot inputs. Only the two
