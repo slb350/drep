@@ -136,6 +136,10 @@ async fn split_a_single_hunk_without_losing_lines_or_accepting_cross_chunk_findi
     assert_eq!(analyzer.chain().providers()[0].served(), 2);
     assert_eq!(cached.findings, result.findings);
     assert!(cached.failed_files.is_empty());
+    let groups = [hunks];
+    let preflight = analyzer.start(&groups).await;
+    assert!(!preflight.has_misses());
+    assert_eq!(preflight.result.findings, result.findings);
     assert_eq!(request_count(&server).await, 2);
 }
 
