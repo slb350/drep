@@ -355,15 +355,12 @@ fn parse_response(file: &FileReview<'_>, extracted: &Extracted) -> AnalysisResul
     }
 
     if !result.findings.is_empty()
-        && let Some(lines) = file
-            .chunk
-            .as_ref()
-            .and_then(|part| part.content.removal_lines())
+        && let Some(part) = &file.chunk
     {
         crate::analysis::acknowledgements::identify_removals(
             &mut result.findings,
             file.hunks,
-            lines,
+            &part.content,
         );
     }
     if let Some(reason) = failure {

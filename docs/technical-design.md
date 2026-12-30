@@ -235,8 +235,10 @@ Two size ceilings, deliberately separate. `analysis::payload::PAYLOAD_MAX_BYTES`
 (256 KiB) applies to the rendered code in each request, including headers
 and gutters. Diffs that fit retain their original context and cache keys.
 On overflow, drep packs additions and removals in file order, splitting
-only between lines. Parts containing only removals retain a neighboring
-line so the reviewer can cite surviving code. A replacement can use
+only between lines. Runs containing only removals retain a neighboring
+line so the reviewer can cite surviving code. When a request combines
+unrelated removal blocks or switches to additions, it includes a separate
+instruction and counts that text against the same limit. A replacement can use
 a short addition from that run as a reference. The addition still gets
 its own review with the other changes. Drep reserves
 space for that line, splitting again if necessary. Acknowledgements for

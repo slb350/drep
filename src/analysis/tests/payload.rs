@@ -373,4 +373,172 @@ fn a_complete_replacement_can_anchor_removals_to_a_short_added_line() {
         assert_eq!(part.valid_lines(), [2].into());
     }
     assert_eq!(parts[2].valid_lines(), [1, 2].into());
+    assert!(parts[2].removal_blocks().next().is_none());
+}
+
+#[test]
+fn deletion_blocks_keep_local_references_beside_unrelated_additions() {
+    use crate::analysis::payload::chunks;
+    let hunks = [Hunk {
+        file_path: "sections.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 5,
+        new_count: 4,
+        lines: vec![
+            context("left"),
+            removed("first()"),
+            context(&"x".repeat(300_000)),
+            removed("second()"),
+            context("right"),
+            added("other()"),
+        ],
+    }];
+    let parts = chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0].valid_lines(), [1, 3, 4].into());
+    let text = parts[0].render(&hunks[0].file_path, rust());
+    assert!(text.contains("      1 | left\n-       | first()\n"));
+    assert!(text.contains("-       | second()\n      3 | right\n"));
+    assert!(text.ends_with("+     4 | other()\n"));
+    assert_eq!(text.matches("Review removals").count(), 2);
+    assert!(text.contains("Review additions"));
+    assert!(!text.contains("xxxx"));
+}
+
+#[test]
+fn additions_share_capacity_across_context_gaps() {
+    let line = added(&"a".repeat(100_000));
+    let hunks = [Hunk {
+        file_path: "wide.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 1,
+        new_count: 5,
+        lines: vec![
+            line.clone(),
+            context("gap"),
+            line.clone(),
+            line.clone(),
+            line,
+        ],
+    }];
+    let parts = crate::analysis::payload::chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].valid_lines(), [1, 3].into());
+    assert_eq!(parts[1].valid_lines(), [4, 5].into());
+}
+
+#[tokio::test]
+async fn a_mixed_request_leaves_unrelated_addition_acknowledgements_intact() {
+    use crate::analysis::acknowledgements::{Store, apply_analyzed};
+    let server = crate::test_support::server_returning(&[r#"{"issues":[
+        {"line":1,"message":"first","severity":"high"},
+        {"line":200,"message":"second","severity":"high"}]}"#])
+    .await;
+    let (analyzer, _dir) = super::support::analyzer_for(&server);
+    let mut hunks = vec![
+        Hunk {
+            file_path: "sections.rs".into(),
+            old_start: 1,
+            new_start: 1,
+            old_count: 3,
+            new_count: 2,
+            lines: vec![
+                context("left"),
+                removed("old()"),
+                context(&"x".repeat(300_000)),
+            ],
+        },
+        Hunk {
+            file_path: "sections.rs".into(),
+            old_start: 200,
+            new_start: 200,
+            old_count: 0,
+            new_count: 1,
+            lines: vec![added("other()")],
+        },
+    ];
+    let mut first = analyzer.analyze_file(&hunks).await.findings;
+    apply_analyzed(&mut first, std::slice::from_ref(&hunks), &Store::default());
+    assert_eq!(first.len(), 2);
+    let mut store = Store::default();
+    for finding in first {
+        store.insert(finding.fingerprint.unwrap());
+    }
+    hunks[0].lines[1] = removed("changed()");
+    let mut again = analyzer.analyze_file(&hunks).await.findings;
+    apply_analyzed(&mut again, &[hunks], &store);
+    assert_eq!(again.iter().map(|f| f.line).collect::<Vec<_>>(), [1]);
+    assert_eq!(crate::test_support::request_count(&server).await, 2);
+}
+
+#[test]
+fn contiguous_removals_get_one_reference_and_use_their_exact_header() {
+    let hunks = [Hunk {
+        file_path: "sections.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 3,
+        new_count: 1,
+        lines: vec![
+            removed(&"a".repeat(130_952)),
+            removed(&"b".repeat(130_952)),
+            context("s"),
+        ],
+    }];
+    let parts = crate::analysis::payload::chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 1);
+    let text = parts[0].render(&hunks[0].file_path, rust());
+    assert_eq!(text.matches(" | s\n").count(), 1);
+}
+
+#[test]
+fn a_replacement_reference_never_shares_a_request_with_its_ordinary_review() {
+    let hunks = [Hunk {
+        file_path: "x.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 1,
+        new_count: 1,
+        lines: vec![removed(&"a".repeat(261_882)), added("a")],
+    }];
+    let parts = crate::analysis::payload::chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 2);
+    assert!(
+        parts[0]
+            .render(&hunks[0].file_path, rust())
+            .contains("for reference")
+    );
+    assert!(
+        !parts[1]
+            .render(&hunks[0].file_path, rust())
+            .contains("for reference")
+    );
+}
+
+#[test]
+fn one_request_has_only_one_removal_block_per_anchor() {
+    let hunks = [Hunk {
+        file_path: "replace.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 4,
+        new_count: 2,
+        lines: vec![
+            context(&"s".repeat(60_000)),
+            removed(&"a".repeat(200_000)),
+            removed(&"b".repeat(45_000)),
+            removed(&"c".repeat(50_000)),
+            added(&"d".repeat(220_000)),
+        ],
+    }];
+    let parts = crate::analysis::payload::chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 3);
+    let blocks: Vec<_> = parts[1].removal_blocks().collect();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(blocks[0].len(), 3);
+    assert_eq!(blocks[0][0].0, Some(1));
+    assert!(blocks[0][1].1.content().starts_with('b'));
+    assert!(blocks[0][2].1.content().starts_with('c'));
 }

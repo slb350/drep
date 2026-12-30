@@ -542,7 +542,8 @@ fn removal_runs_keep_local_anchors_including_interior_context() {
     assert_eq!(parts.len(), 1);
     let text = parts[0].render(path, language);
     assert!(text.contains("a\n      1 | middle\n-       | b"));
-    assert!(text.ends_with("b\n    200 | other\n-       | c\n"));
+    assert!(text.ends_with("    200 | other\n-       | c\n"));
+    assert!(text.contains("b\n\n--- Review removals"));
     assert_eq!(parts[0].valid_lines(), [1, 200].into());
 }
 

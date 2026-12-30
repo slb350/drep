@@ -113,15 +113,27 @@ pub fn validate_fingerprint(value: &str) -> Result<()> {
 /// Several removal-only requests can cite the same surviving line. Include
 /// the reviewed removals and their anchor before merging the parts, without
 /// tying acknowledgements to absolute line numbers or model wording.
-pub(super) fn identify_removals<'a>(
+pub(super) fn identify_removals(
     findings: &mut [Finding],
     hunks: &[Hunk],
-    lines: impl Iterator<Item = &'a HunkLine>,
+    part: &super::payload::Chunk<'_>,
 ) {
-    let digest = removal_digest(lines);
+    let mut index = BTreeMap::new();
+    index_part(&mut index, part);
     for finding in findings {
-        finding.fingerprint =
-            fingerprint(finding, hunks).map(|nearby| removal_key(&nearby, &digest));
+        if let Some(digest) = index.get(&finding.line).and_then(|entries| entries.first()) {
+            finding.fingerprint =
+                fingerprint(finding, hunks).map(|nearby| removal_key(&nearby, digest));
+        }
+    }
+}
+
+fn index_part(index: &mut BTreeMap<u32, Vec<blake3::Hash>>, part: &super::payload::Chunk<'_>) {
+    for block in part.removal_blocks() {
+        let digest = removal_digest(block.iter().map(|(_, line)| *line));
+        for line in block.iter().filter_map(|(n, _)| *n) {
+            index.entry(line).or_default().push(digest);
+        }
     }
 }
 
@@ -214,12 +226,7 @@ fn removal_index(hunks: &[Hunk]) -> BTreeMap<u32, Vec<blake3::Hash>> {
             render_within(language, hunks, PAYLOAD_MAX_BYTES)
     {
         for part in chunks(language, hunks) {
-            if let Some(lines) = part.removal_lines() {
-                let digest = removal_digest(lines);
-                for line in part.valid_lines() {
-                    index.entry(line).or_default().push(digest);
-                }
-            }
+            index_part(&mut index, &part);
         }
     }
     index
