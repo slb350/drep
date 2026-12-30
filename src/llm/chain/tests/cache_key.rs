@@ -15,7 +15,7 @@ use wiremock::ResponseTemplate;
 use super::support::{CONTENT, GOOD_JSON, SYSTEM, server_returning_json};
 use crate::config::LlmConfig;
 use crate::llm::cache::{Cache, CacheKey};
-use crate::llm::chain::{ProviderChain, Review};
+use crate::llm::chain::{ChainError, FileProviders, ProviderChain, Review};
 use crate::llm::json_parsing::Extracted;
 use crate::test_support::{
     cfg_for, fast_retry_chain, mount_sse, request_count, server_failing_with, sse, temp_cache,
@@ -35,6 +35,52 @@ fn provider_key(config: &LlmConfig) -> CacheKey {
     let cache = Cache::new("unused-key-cache".into(), 30, 1024);
     let chain = ProviderChain::new(&[config]).expect("valid provider config");
     chain.providers()[0].cache_key(&cache, SYSTEM, CONTENT)
+}
+
+#[tokio::test]
+async fn a_split_file_is_counted_once_before_the_analyzer_handles_each_answer() {
+    let server = server_returning_json().await;
+    let chain = fast_retry_chain(&[
+        cfg_for(&server, "primary", 1),
+        cfg_for(&server, "fallback", 1),
+    ]);
+    let (cache, _dir) = temp_cache();
+    let file = FileProviders::default();
+    for (index, content) in [(0, "excerpt 1"), (0, "excerpt 2"), (1, "excerpt 3")] {
+        let provider = &chain.providers()[index];
+        let key = provider.cache_key(&cache, SYSTEM, content);
+        cache.put(&key, &json!({"issues":[]})).unwrap();
+        chain
+            .cached_json_for(SYSTEM, content, &cache, Some(&file))
+            .unwrap();
+        // A concurrent observer can sample this before the analyzer finishes.
+        assert_eq!(provider.served(), 1);
+    }
+    let provider = &chain.providers()[0];
+    for content in ["excerpt 1", "excerpt 4"] {
+        chain
+            .complete_with(
+                SYSTEM,
+                content,
+                || Ok::<_, ChainError>(content),
+                &cache,
+                Review::PreferCache,
+                Some(&file),
+            )
+            .await
+            .unwrap();
+        assert_eq!(provider.served(), 1);
+    }
+    assert_eq!(provider.served_requests(), 4);
+    assert_eq!(request_count(&server).await, 1);
+    chain.cached_json(SYSTEM, "excerpt 1", &cache).unwrap();
+    assert_eq!(provider.served(), 2, "standalone calls are independent");
+    chain
+        .complete_json_fresh(SYSTEM, CONTENT, &cache)
+        .await
+        .unwrap();
+    assert_eq!(provider.served(), 3);
+    assert_eq!(provider.served_requests(), 6);
 }
 
 /// The key handed back names the model that answered, not the model that was
@@ -391,7 +437,8 @@ async fn queued_reviews_hold_no_rendered_prompt_and_do_not_recheck_cache() {
                 Review::PreferCache
             } else {
                 Review::Fresh
-            }
+            },
+            None
         ));
         assert!(futures::poll!(review.as_mut()).is_pending());
         assert_eq!(renders.get(), 0);
@@ -431,6 +478,7 @@ async fn immediate_failover_reuses_the_rendered_prompt() {
                 render,
                 &cache,
                 Review::PreferCache,
+                None,
             )
             .await
             .unwrap();

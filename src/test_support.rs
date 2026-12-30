@@ -154,11 +154,26 @@ pub(crate) async fn mount_sse(server: &MockServer, template: ResponseTemplate) {
         .await;
 }
 
-/// Override the default response for prompts containing a particular marker.
+/// Read the user message, excluding system instructions and JSON escaping.
+pub(crate) fn user_prompt(body: &serde_json::Value) -> Option<&str> {
+    body["messages"]
+        .as_array()?
+        .iter()
+        .find(|message| message["role"] == "user")?["content"]
+        .as_str()
+}
+
+/// Override the default response when the decoded user prompt contains a marker.
 pub(crate) async fn reply_matching(server: &MockServer, marker: &str, body: &str) {
+    let marker = marker.to_owned();
     Mock::given(method("POST"))
         .and(path("/v1/chat/completions"))
-        .and(wiremock::matchers::body_string_contains(marker))
+        .and(move |request: &wiremock::Request| {
+            let Ok(body) = request.body_json::<serde_json::Value>() else {
+                return false;
+            };
+            user_prompt(&body).is_some_and(|text| text.contains(&marker))
+        })
         .respond_with(ResponseTemplate::new(200).set_body_raw(sse(&[body]), "text/event-stream"))
         .with_priority(1)
         .mount(server)

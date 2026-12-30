@@ -11,7 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Oversized diffs now drop unchanged context and, when necessary, split
+- Oversized diffs now trim unchanged context and, when necessary, split
   into requests of at most 256 KiB. Drep preserves every changed line,
   reuses cached parts and reports a file as reviewed only when all parts
   succeed.

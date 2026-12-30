@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::analysis::findings::Finding;
 use crate::atomic_file::{self, Mode};
-use crate::diff::hunks::Hunk;
+use crate::diff::hunks::{Hunk, HunkLine};
 
 pub const DEFAULT_PATH: &str = ".drep/acknowledgements.toml";
 /// The directory component of [`DEFAULT_PATH`].
@@ -109,8 +109,47 @@ pub fn validate_fingerprint(value: &str) -> Result<()> {
     }
 }
 
-/// Attach source-sensitive fingerprints and remove ones already adjudicated.
+/// Several removal-only requests can cite the same surviving line. Include
+/// the reviewed removals and their anchor before merging the parts, without
+/// tying acknowledgements to absolute line numbers or model wording.
+pub(super) fn identify_removals<'a>(
+    findings: &mut [Finding],
+    hunks: &[Hunk],
+    lines: impl Iterator<Item = &'a HunkLine>,
+) {
+    let mut source = blake3::Hasher::new();
+    source.update(b"drep-removals-v1\0");
+    for line in lines {
+        source.update(&[line.marker() as u8]);
+        source.update(line.content().as_bytes());
+        source.update(b"\n");
+    }
+    let digest = source.finalize();
+    for finding in findings {
+        finding.fingerprint = fingerprint(finding, hunks).map(|nearby| {
+            let mut hasher = blake3::Hasher::new();
+            hasher.update(nearby.as_bytes());
+            hasher.update(digest.as_bytes());
+            hasher.finalize().to_hex().to_string()
+        });
+    }
+}
+
+/// Recompute fingerprints from the supplied source and remove adjudicated
+/// findings. Use [`apply_analyzed`] for fresh analyzer output so separate
+/// removal excerpts at the same line retain their own identities.
 pub fn apply(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store) {
+    // A caller may reuse findings after editing the source.
+    for finding in findings.iter_mut() {
+        finding.fingerprint = None;
+    }
+    apply_analyzed(findings, by_file, store);
+}
+
+/// Apply acknowledgements to fresh analyzer output for these exact hunks.
+/// This preserves removal fingerprints computed before merging the excerpts.
+/// It trusts existing fingerprints. For reused or edited findings use [`apply`].
+pub fn apply_analyzed(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store) {
     if findings.is_empty() {
         return;
     }
@@ -123,6 +162,10 @@ pub fn apply(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store) 
         })
         .collect();
     for finding in findings.iter_mut() {
+        // Removal excerpts already carry a source-specific fingerprint.
+        if finding.fingerprint.is_some() {
+            continue;
+        }
         finding.fingerprint = hunks_by_file
             .get(Path::new(&finding.file_path))
             .and_then(|hunks| fingerprint(finding, hunks));
@@ -320,6 +363,13 @@ mod tests {
         apply(&mut repeated, &hunks, &store);
 
         assert!(repeated.is_empty());
+        let changed = vec![vec![Hunk::whole_file(
+            PathBuf::from("src/lib.rs"),
+            "new\ntarget\nthree\n",
+        )]];
+        apply(&mut first, &changed, &store);
+        assert_eq!(first.len(), 1);
+        assert!(!store.contains(first[0].fingerprint.as_deref().unwrap()));
     }
 
     #[test]

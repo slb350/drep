@@ -34,7 +34,7 @@
 
 use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use serde_json::Value;
 
@@ -48,7 +48,7 @@ use crate::analysis::result::{AnalysisResult, FailureReason, ProviderFailure};
 use crate::diff::hunks::Hunk;
 use crate::languages::spec::LanguageSupport;
 use crate::llm::cache::Cache;
-use crate::llm::chain::{ChainError, ProviderChain, Review, Served};
+use crate::llm::chain::{ChainError, FileProviders, ProviderChain, Review, Served};
 use crate::llm::error::LlmError;
 use crate::llm::json_parsing::Extracted;
 
@@ -92,10 +92,14 @@ struct FileReview<'a> {
 struct Excerpt<'a> {
     content: payload::Chunk<'a>,
     /// Shared only by requests from this one analysis of this file.
-    providers: Arc<Mutex<BTreeSet<usize>>>,
+    providers: Arc<FileProviders>,
 }
 
 impl FileReview<'_> {
+    fn providers(&self) -> Option<&FileProviders> {
+        self.chunk.as_ref().map(|chunk| chunk.providers.as_ref())
+    }
+
     fn path(&self) -> &Path {
         &self.hunks[0].file_path
     }
@@ -169,7 +173,14 @@ impl CodeQualityAnalyzer {
         let system = analysis_prompt(file.language);
         match self
             .chain
-            .complete_with(&system, text, || file.render(), &self.cache, review)
+            .complete_with(
+                &system,
+                text,
+                || file.render(),
+                &self.cache,
+                review,
+                file.providers(),
+            )
             .await
         {
             Ok(served) => self.finish(file, served),
@@ -178,11 +189,6 @@ impl CodeQualityAnalyzer {
     }
 
     fn finish(&self, file: &FileReview<'_>, served: Served) -> AnalysisResult {
-        if let Some(chunk) = &file.chunk
-            && !chunk.providers.lock().unwrap().insert(served.provider)
-        {
-            self.chain.providers()[served.provider].record_additional_chunk();
-        }
         let result = parse_response(file, &served.extracted);
         // Cache only a `Complete` response we fully understood. A
         // truncated one is a prefix, and a body can be valid JSON and
@@ -348,6 +354,18 @@ fn parse_response(file: &FileReview<'_>, extracted: &Extracted) -> AnalysisResul
         }
     }
 
+    if !result.findings.is_empty()
+        && let Some(lines) = file
+            .chunk
+            .as_ref()
+            .and_then(|part| part.content.removal_lines())
+    {
+        crate::analysis::acknowledgements::identify_removals(
+            &mut result.findings,
+            file.hunks,
+            lines,
+        );
+    }
     if let Some(reason) = failure {
         result.failed_files.insert(file_path.to_path_buf(), reason);
     }

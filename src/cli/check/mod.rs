@@ -491,7 +491,7 @@ fn adjudicate_findings(
     acknowledgements: &acknowledgements::Store,
 ) {
     suppress_disproved_compile_claims(findings, compiled);
-    acknowledgements::apply(findings, &work.by_file, acknowledgements);
+    acknowledgements::apply_analyzed(findings, &work.by_file, acknowledgements);
 }
 
 /// Drop only findings that explicitly claim compilation failure after a

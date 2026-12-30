@@ -113,7 +113,10 @@ impl CodeQualityAnalyzer {
                 Err(result) => pass.result.merge(result),
                 Ok((file, text)) => {
                     let system = analysis_prompt(file.language);
-                    if let Some(hit) = self.chain.cached_json(&system, &text, &self.cache) {
+                    if let Some(hit) =
+                        self.chain
+                            .cached_json_for(&system, &text, &self.cache, file.providers())
+                    {
                         pass.result.merge(self.finish(&file, hit));
                     } else {
                         pass.misses.push(file);
@@ -122,12 +125,11 @@ impl CodeQualityAnalyzer {
             }
         }
         // A bad cached answer outranks a miss on any sibling excerpt.
-        pass.misses
-            .retain(|file| !pass.result.failed_files.contains_key(file.path()));
         for file in &pass.misses {
             pass.result
                 .failed_files
-                .insert(file.path().to_owned(), FailureReason::CacheMiss);
+                .entry(file.path().to_owned())
+                .or_insert(FailureReason::CacheMiss);
         }
         pass
     }

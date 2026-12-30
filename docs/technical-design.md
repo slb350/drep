@@ -234,10 +234,15 @@ falling back to paths mode.
 Two size ceilings, deliberately separate. `analysis::payload::PAYLOAD_MAX_BYTES`
 (256 KiB) applies to the rendered code in each request, including headers
 and gutters. Diffs that fit retain their original context and cache keys.
-On overflow, drep omits unchanged lines and packs the additions and
-removals in file order, splitting only between lines. It sizes all rows
-before sending any part. Whole-file scans and diffs with even one changed
-line too large to fit alone fail with `PayloadTooLarge`.
+On overflow, drep packs additions and removals in file order, splitting
+only between lines. Parts containing only removals retain a neighboring
+unchanged line so the reviewer can cite surviving code. Drep reserves
+space for that line, splitting again if necessary. Acknowledgements for
+these parts include the removed source as well as the surviving line, so
+distinct removals sharing a line can be adjudicated independently.
+Drep sizes all parts before sending any. Oversized whole-file checks, indivisible changes and
+deletion excerpts without room for a surviving line fail with
+`PayloadTooLarge`.
 `cli::check::input::READ_MAX_BYTES` (8 MiB) only stops `read_to_string` pulling
 a pathological file into memory. A file too large for the model is still
 linted, through `Work::lint_only`.

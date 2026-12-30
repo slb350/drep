@@ -292,6 +292,7 @@ async fn fresh_admission_waits_only_for_a_reachable_provider() {
                     || Ok::<_, crate::llm::chain::ChainError>(CONTENT),
                     &cache,
                     review,
+                    None,
                 )
                 .await
                 .unwrap();

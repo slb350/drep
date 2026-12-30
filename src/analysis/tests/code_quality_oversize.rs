@@ -46,8 +46,7 @@ async fn prompts(server: &MockServer) -> Vec<String> {
         .into_iter()
         .map(|request| {
             let body: serde_json::Value = request.body_json().unwrap();
-            let messages = body["messages"].as_array().unwrap();
-            let text = messages.last().unwrap()["content"].as_str().unwrap();
+            let text = crate::test_support::user_prompt(&body).unwrap();
             assert!(text.len() as u64 <= PAYLOAD_MAX_BYTES);
             text.to_owned()
         })
@@ -320,6 +319,15 @@ async fn excerpts_accept_exact_fit_and_keep_all_rows_across_repeated_splits() {
     let (analyzer, _dir) = analyzer_for(&server);
     let mut hunks = hunks_rendering_to_exactly("src/wide.py", PAYLOAD_MAX_BYTES);
     let mut later = hunks[0].clone();
+    // Fill the first part with two rows. The second row exactly fits the
+    // remaining space, so a premature split would create a fourth request.
+    let extra = "+     2 | end\n".len();
+    let width = hunks[0].lines[0].content().len() - extra;
+    hunks[0].lines = vec![
+        HunkLine::Added("b".repeat(width)),
+        HunkLine::Added("end".into()),
+    ];
+    hunks[0].new_count = 2;
     later.new_start = 1_000_000;
     // An extra gutter digit, with one byte less content, then a third part.
     let width = later.lines[0].content().len() - 1;
@@ -331,7 +339,7 @@ async fn excerpts_accept_exact_fit_and_keep_all_rows_across_repeated_splits() {
     hunks.insert(0, later);
     let language = languages::detect(Path::new("src/wide.py")).unwrap();
     let parts = crate::analysis::payload::chunks(language, &hunks);
-    assert_eq!(parts[0].valid_lines(), [1].into());
+    assert_eq!(parts[0].valid_lines(), [1, 2].into());
     let result = analyzer.analyze_files_live(&[&hunks]).await;
     assert!(result.failed_files.is_empty(), "{:?}", result.failed_files);
     let sent = prompts(&server).await;
@@ -389,7 +397,174 @@ async fn malformed_chunk_fails_the_file_and_outranks_a_sibling_cache_miss() {
     hunks[0].lines[0] = HunkLine::Added("c".repeat(150_000));
     let groups = [hunks];
     let pass = analyzer.start(&groups).await;
-    assert!(!pass.has_misses());
+    assert!(pass.has_misses());
     assert_eq!(pass.result.failed_files, result.failed_files);
+    let (cached, live) = pass.review(&analyzer).await;
+    assert_eq!(cached.failed_files, result.failed_files);
+    assert_eq!(live.findings, result.findings);
+    assert!(live.failed_files.is_empty());
+    assert_eq!(request_count(&server).await, 3);
+}
+
+#[tokio::test]
+async fn deletion_only_excerpts_retain_a_numbered_location_or_fail_before_sending() {
+    let server = server_returning(&[
+        r#"{"issues":[{"line":42,"severity":"high","message":"missing call"}]}"#,
+    ])
+    .await;
+    let (analyzer, _dir) = analyzer_for(&server);
+    let mut hunks = [Hunk {
+        file_path: "delete.py".into(),
+        old_start: 42,
+        new_start: 42,
+        old_count: 3,
+        new_count: 1,
+        lines: vec![
+            HunkLine::Removed("a".repeat(150_000)),
+            HunkLine::Removed("b".repeat(150_000)),
+            HunkLine::Context("consume()".into()),
+        ],
+    }];
+    let result = analyzer.analyze_file(&hunks).await;
+    let sent = prompts(&server).await;
+    assert_eq!(sent.len(), 2);
+    for text in sent {
+        assert!(text.contains("removals"));
+        assert!(text.ends_with("     42 | consume()\n"));
+    }
+    assert!(result.failed_files.is_empty());
+    assert_eq!(result.dropped_out_of_range, 0);
+    // Two removal requests can cite the same surviving line. Acknowledging
+    // one must not hide the other or survive a change to the removed code.
+    use crate::analysis::acknowledgements::{Store, apply_analyzed};
+    let source = [hunks.to_vec()];
+    let mut first = result.findings;
+    apply_analyzed(&mut first, &source, &Store::default());
+    assert_eq!(first.len(), 2);
+    let mut store = Store::default();
+    store.insert(first[0].fingerprint.clone().unwrap());
+    let mut replay = analyzer.analyze_file(&hunks).await.findings;
+    apply_analyzed(&mut replay, &source, &store);
+    assert_eq!(replay, first[1..]);
+    let mut changed = hunks.to_vec();
+    changed[0]
+        .lines
+        .push(HunkLine::Context("next_line_changed()".into()));
+    changed[0].old_count += 1;
+    changed[0].new_count += 1;
+    let mut edited = analyzer.analyze_file(&changed).await.findings;
+    apply_analyzed(&mut edited, &[changed], &store);
+    assert_eq!(edited.len(), 2);
     assert_eq!(request_count(&server).await, 2);
+    hunks[0].lines.pop();
+    hunks[0].new_count = 0;
+    let failed = analyzer.analyze_files_live(&[&hunks]).await;
+    assert!(matches!(
+        failed.failed_files.get(Path::new("delete.py")),
+        Some(FailureReason::PayloadTooLarge { .. })
+    ));
+    assert_eq!(request_count(&server).await, 2);
+}
+
+#[test]
+fn isolated_removals_keep_other_changes_packed_and_use_the_small_neighbor() {
+    use crate::analysis::payload::chunks;
+    let mut hunks = added_lines_hunk("mixed.py", 1);
+    let mut lines = vec![
+        HunkLine::Context("small".into()),
+        HunkLine::Removed("x".repeat(250_000)),
+        HunkLine::Context("y".repeat(20_000)),
+    ];
+    for _ in 0..5 {
+        lines.push(HunkLine::Added("z".repeat(20_000)));
+        lines.push(HunkLine::Context("blank".into()));
+    }
+    hunks[0].old_start = 1;
+    hunks[0].old_count = 8;
+    hunks[0].new_count = 12;
+    hunks[0].lines = lines;
+    let path = &hunks[0].file_path;
+    let language = languages::detect(path).unwrap();
+    let parts = chunks(language, &hunks);
+    assert_eq!(parts.len(), 2);
+    assert!(
+        parts[0]
+            .render(path, language)
+            .contains("      1 | small\n-       | x")
+    );
+    assert_eq!(parts[1].valid_lines(), [3, 5, 7, 9, 11].into());
+}
+
+#[test]
+fn removal_runs_keep_local_anchors_including_interior_context() {
+    use crate::analysis::payload::chunks;
+    let mut hunks = added_lines_hunk("delete.py", 1);
+    hunks[0].lines = vec![
+        HunkLine::Removed("a".repeat(100_000)),
+        HunkLine::Context("middle".into()),
+        HunkLine::Context("y".repeat(100_000)),
+        HunkLine::Removed("b".repeat(100_000)),
+    ];
+    let mut other = hunks[0].clone();
+    other.new_start = 200;
+    other.lines = vec![
+        HunkLine::Context("other".into()),
+        HunkLine::Removed("c".into()),
+    ];
+    hunks.push(other);
+    let path = &hunks[0].file_path;
+    let language = languages::detect(path).unwrap();
+    let parts = chunks(language, &hunks);
+    assert_eq!(parts.len(), 1);
+    let text = parts[0].render(path, language);
+    assert!(text.contains("a\n      1 | middle\n-       | b"));
+    assert!(text.ends_with("b\n    200 | other\n-       | c\n"));
+    assert_eq!(parts[0].valid_lines(), [1, 200].into());
+}
+
+#[test]
+fn removal_fits_with_its_own_header_and_exactly_one_anchor() {
+    use crate::analysis::payload::chunks;
+    let mut hunks = added_lines_hunk("delete.py", 1);
+    hunks[0].lines = vec![
+        HunkLine::Removed("x".repeat(261_900)),
+        HunkLine::Context("s".into()),
+    ];
+    let language = languages::detect(&hunks[0].file_path).unwrap();
+    let parts = chunks(language, &hunks);
+    assert_eq!(parts.len(), 1);
+    let rendered = parts[0].render(&hunks[0].file_path, language);
+    assert!(rendered.ends_with("      1 | s\n"));
+    let exact = 261_900 + PAYLOAD_MAX_BYTES as usize - rendered.len();
+    hunks[0].lines[0] = HunkLine::Removed("x".repeat(exact));
+    assert_eq!(chunks(language, &hunks).len(), 1);
+    hunks[0].lines[0] = HunkLine::Removed("x".repeat(exact + 1));
+    assert!(chunks(language, &hunks).is_empty());
+}
+
+#[test]
+fn many_short_removals_share_bounded_requests() {
+    use crate::analysis::payload::chunks;
+    let mut hunks = added_lines_hunk("delete.py", 1);
+    hunks[0].lines = (0..2_000)
+        .flat_map(|_| {
+            [
+                HunkLine::Removed("x".into()),
+                HunkLine::Context("y".repeat(125)),
+            ]
+        })
+        .collect();
+    let path = &hunks[0].file_path;
+    let language = languages::detect(path).unwrap();
+    let parts = chunks(language, &hunks);
+    assert_eq!(parts.len(), 2);
+    let count = parts
+        .iter()
+        .map(|p| p.render(path, language).matches("-       | x\n").count())
+        .sum::<usize>();
+    assert_eq!(count, 2_000);
+    assert_eq!(
+        parts.iter().map(|p| p.valid_lines().len()).sum::<usize>(),
+        2_000
+    );
 }

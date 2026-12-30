@@ -156,10 +156,11 @@ policy refuses semantic review: none of those are a pass, and a gate that
 reports them as one is worse than no gate.
 
 Each review request can carry up to 256 KiB of rendered code. If a diff
-exceeds that limit, drep drops unchanged context and splits the changes
-across requests as needed. Every added and removed line stays intact. A
-single changed line that cannot fit with its header and gutter, or a
-whole-file check over the limit, still exits 2.
+exceeds that limit, drep trims unchanged context and splits the changes
+across requests as needed. Every added and removed line stays intact.
+A part containing only removals needs a surviving line to cite. If that
+line or a single change cannot fit, or a whole-file check exceeds the
+limit, drep exits 2.
 
 ## What will run here
 

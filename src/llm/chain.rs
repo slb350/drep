@@ -49,8 +49,9 @@
 //! served locally, through an API and through a ChatGPT subscription can have
 //! the same name while producing three distinct request paths.
 
-use std::sync::OnceLock;
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use crate::config::LlmConfig;
 use crate::llm::backend::{BackendFactory, ProviderBackend};
@@ -62,8 +63,10 @@ use crate::llm::json_parsing::Extracted;
 mod policy;
 use policy::{is_sticky, should_failover};
 
-/// One provider: a backend, its concurrency budget, and the
-/// two pieces of run-scoped state that belong to it.
+/// Providers that have answered at least one excerpt of a split file.
+pub(crate) type FileProviders = Mutex<BTreeSet<usize>>;
+
+/// One provider, its concurrency budget and run-scoped state.
 ///
 /// The limiter is per provider rather than per process because the slot
 /// represents in-flight backend work, and `max_concurrent`
@@ -94,10 +97,10 @@ pub struct Provider {
     /// hitting the same dead endpoint should record the first reason, not race
     /// to overwrite it.
     down: OnceLock<LlmError>,
-    /// How many requests this provider answered, cache hits included.
+    /// How many files this provider reviewed, cache hits included.
     served: AtomicUsize,
-    /// Only split files can account for more than one answer in a check.
-    additional_chunks: AtomicUsize,
+    /// Includes each answer for a split file.
+    served_requests: AtomicUsize,
 }
 
 impl Provider {
@@ -124,19 +127,12 @@ impl Provider {
     /// Files answered by this provider, counting cached answers and grouping
     /// parts of the same review even across cache preflight and live work.
     pub fn served(&self) -> usize {
-        // Observe the corresponding answer before subtracting its duplicate,
-        // even when a caller samples this counter while reviews are in flight.
-        let extra = self.additional_chunks.load(Ordering::Acquire);
-        self.served_requests() - extra
+        self.served.load(Ordering::Relaxed)
     }
 
     /// Fresh activity must remain observable even for a partially cached file.
     pub(crate) fn served_requests(&self) -> usize {
-        self.served.load(Ordering::Relaxed)
-    }
-
-    pub(crate) fn record_additional_chunk(&self) {
-        self.additional_chunks.fetch_add(1, Ordering::Release);
+        self.served_requests.load(Ordering::Relaxed)
     }
 
     /// Whether this provider has been demoted for the rest of the run.
@@ -156,8 +152,13 @@ impl Provider {
         let _ = self.down.set(err);
     }
 
-    fn record_served(&self) {
-        self.served.fetch_add(1, Ordering::Relaxed);
+    fn record_served(&self, index: usize, providers: Option<&FileProviders>) {
+        self.served_requests.fetch_add(1, Ordering::Relaxed);
+        // Publish the first credit before another excerpt can see it in the set.
+        let mut seen = providers.map(|file| file.lock().unwrap());
+        if seen.as_mut().is_none_or(|set| set.insert(index)) {
+            self.served.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// This provider's cache key for one prompt.
@@ -192,7 +193,7 @@ impl Provider {
             limiter: Limiter::new(max_concurrent),
             down: OnceLock::new(),
             served: AtomicUsize::new(0),
-            additional_chunks: AtomicUsize::new(0),
+            served_requests: AtomicUsize::new(0),
         }
     }
 }
@@ -323,7 +324,7 @@ impl ProviderChain {
                 limiter: Limiter::new(cfg.max_concurrent),
                 down: OnceLock::new(),
                 served: AtomicUsize::new(0),
-                additional_chunks: AtomicUsize::new(0),
+                served_requests: AtomicUsize::new(0),
             });
         }
         Ok(Self { providers })
@@ -383,6 +384,7 @@ impl ProviderChain {
             || Ok(user_content),
             cache,
             Review::PreferCache,
+            None,
         )
         .await
     }
@@ -403,6 +405,7 @@ impl ProviderChain {
             || Ok(user_content),
             cache,
             Review::Fresh,
+            None,
         )
         .await
     }
@@ -416,6 +419,7 @@ impl ProviderChain {
         render: impl Fn() -> Result<T, E>,
         cache: &Cache,
         review: Review<'_>,
+        providers: Option<&FileProviders>,
     ) -> Result<Served, E> {
         let consult_cache = matches!(review, Review::PreferCache);
         let mut admission = match review {
@@ -428,7 +432,7 @@ impl ProviderChain {
             let key = if consult_cache {
                 let text = prompt_text(&mut prepared, &render)?;
                 let key = provider.cache_key(cache, system, text);
-                if let Some(hit) = cached_for(index, provider, &key, cache) {
+                if let Some(hit) = cached_for(index, provider, &key, cache, providers) {
                     return Ok(hit);
                 }
                 Some(key)
@@ -446,6 +450,7 @@ impl ProviderChain {
                     // Keep SDK state out of futures parked on the limiter.
                     match Box::pin(provider.request(system, text)).await {
                         Ok(extracted) => {
+                            provider.record_served(index, providers);
                             return Ok(Served {
                                 provider: index,
                                 key: key.unwrap_or_else(|| provider.cache_key(cache, system, text)),
@@ -476,10 +481,20 @@ impl ProviderChain {
         user_content: &str,
         cache: &Cache,
     ) -> Option<Served> {
+        self.cached_json_for(system_prompt, user_content, cache, None)
+    }
+
+    pub(crate) fn cached_json_for(
+        &self,
+        system_prompt: &str,
+        user_content: &str,
+        cache: &Cache,
+        providers: Option<&FileProviders>,
+    ) -> Option<Served> {
         let payload = Cache::payload_hasher(system_prompt, user_content);
         for (index, provider) in self.providers.iter().enumerate() {
             let key = provider.cache_key_from_payload(&payload);
-            if let Some(served) = cached_for(index, provider, &key, cache) {
+            if let Some(served) = cached_for(index, provider, &key, cache, providers) {
                 return Some(served);
             }
         }
@@ -510,10 +525,10 @@ fn prompt_text<'a, T: AsRef<str>, E>(
 impl Provider {
     async fn request(&self, system: &str, text: &str) -> Result<Extracted, LlmError> {
         let result = self.backend.complete_json(system, text).await;
-        match &result {
-            Ok(_) => self.record_served(),
-            Err(err) if is_sticky(err) => self.mark_down(err.clone()),
-            Err(_) => {}
+        if let Err(err) = &result
+            && is_sticky(err)
+        {
+            self.mark_down(err.clone());
         }
         result
     }
@@ -544,9 +559,15 @@ impl Provider {
 }
 
 /// Build the one canonical cache-hit result, including served accounting.
-fn cached_for(index: usize, provider: &Provider, key: &CacheKey, cache: &Cache) -> Option<Served> {
+fn cached_for(
+    index: usize,
+    provider: &Provider,
+    key: &CacheKey,
+    cache: &Cache,
+    providers: Option<&FileProviders>,
+) -> Option<Served> {
     let value = cache.get(key)?;
-    provider.record_served();
+    provider.record_served(index, providers);
     Some(Served {
         provider: index,
         key: key.clone(),

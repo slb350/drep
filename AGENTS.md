@@ -738,8 +738,9 @@ comes back.
   convention alone.
 - **Two size ceilings, deliberately separate.**
   `analysis::payload::PAYLOAD_MAX_BYTES` is checked against the *rendered
-  payload* of each request. Oversized diffs omit context, then split at
-  complete changed lines. Size every part before sending any, validate
+  payload* of each request. Oversized diffs trim context, then split at
+  complete changed lines. Keep a numbered neighbor for removal-only parts
+  or fail closed. Size every part before sending any, validate
   findings against that part alone and retry only preflight misses under
   one round reservation. Whole-file input and indivisible lines still fail
   above the limit. See `docs/technical-design.md` for cache and failure rules.

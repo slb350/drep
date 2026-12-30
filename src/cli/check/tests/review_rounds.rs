@@ -129,7 +129,7 @@ async fn split_diff_reviews_only_the_changed_chunk_and_charges_only_fresh_blocke
 
     let (dir, server) =
         setup_mock(r#"{"issues":[{"line":2,"severity":"info","message":"second"}]}"#).await;
-    reply_matching(&server, "var first_payload", WARNING).await;
+    reply_matching(&server, "var first_payload := \"", WARNING).await;
     let root = dir.path();
     let base = commit_pet(root, 0);
     let change = |first, version| {

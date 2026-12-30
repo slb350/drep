@@ -87,6 +87,9 @@ impl BoundedBuffer {
         let _ = writeln!(self, "Language: {}\n", language.display_name);
         match scope {
             Scope::File => self.push_str("Review the entire file."),
+            Scope::Removals => self.push_str(
+                "Review removals (`-`). Cite a nearby numbered line only for defects caused by a removal.",
+            ),
             Scope::Diff | Scope::Excerpt => {
                 self.push_str(if matches!(scope, Scope::Excerpt) {
                     "Review lines marked `+` in a diff excerpt. Unchanged context is omitted."
@@ -226,11 +229,14 @@ pub(super) fn render_within(
     }
 }
 
-/// An excerpt borrows the original changed lines with their original gutters.
-/// No context or other excerpt can supply a valid finding location.
+type Row<'a> = (Option<u32>, &'a HunkLine);
+
+/// Borrow original rows with their gutters. An excerpt made entirely
+/// of removals also includes a surviving line from the same hunk.
 pub(super) struct Chunk<'a> {
-    lines: Vec<(Option<u32>, &'a HunkLine)>,
+    lines: Vec<Row<'a>>,
     bytes: u64,
+    scope: Scope,
 }
 
 impl Chunk<'_> {
@@ -238,9 +244,13 @@ impl Chunk<'_> {
         self.lines.iter().filter_map(|(n, _)| *n).collect()
     }
 
+    pub(super) fn removal_lines(&self) -> Option<impl Iterator<Item = &HunkLine>> {
+        matches!(self.scope, Scope::Removals).then(|| self.lines.iter().map(|(_, line)| *line))
+    }
+
     pub(super) fn render(&self, path: &Path, language: &LanguageSupport) -> String {
         let mut text = BoundedBuffer::new(self.bytes as usize, PAYLOAD_MAX_BYTES);
-        text.header(path, language, Scope::Excerpt);
+        text.header(path, language, self.scope);
         for &(number, line) in &self.lines {
             text.push_line(number, line);
         }
@@ -259,43 +269,170 @@ fn sorted_hunks(hunks: &[Hunk]) -> Vec<&Hunk> {
     ordered
 }
 
-/// Only called on overflow. Size the header and each changed line through
-/// the real renderer in count-only mode. Check the entire file before sending
-/// its first part. Empty means whole-file mode or an indivisible oversized row.
+/// Count through the same renderer used for the request. An indivisible
+/// row fails the entire plan before the first part can leave the machine.
+fn row_bytes(&(number, line): &Row<'_>) -> u64 {
+    let mut row = BoundedBuffer::new(0, 0);
+    row.push_line(number, line);
+    row.bytes
+}
+
+fn pack<'a>(
+    rows: impl Iterator<Item = Row<'a>>,
+    overhead: u64,
+    scope: Scope,
+) -> Option<Vec<Chunk<'a>>> {
+    let mut chunks = Vec::new();
+    let mut lines = Vec::new();
+    let mut bytes = overhead;
+    for row in rows {
+        let size = row_bytes(&row);
+        // A removal can still fit with the shorter removal-specific header.
+        if overhead + size > PAYLOAD_MAX_BYTES
+            && (row.0.is_some() || matches!(scope, Scope::Removals))
+        {
+            return None;
+        }
+        if bytes + size > PAYLOAD_MAX_BYTES && !lines.is_empty() {
+            chunks.push(Chunk {
+                lines,
+                bytes,
+                scope,
+            });
+            lines = Vec::new();
+            bytes = overhead;
+        }
+        lines.push(row);
+        bytes += size;
+    }
+    if !lines.is_empty() {
+        chunks.push(Chunk {
+            lines,
+            bytes,
+            scope,
+        });
+    }
+    Some(chunks)
+}
+
+fn has_number(chunk: &Chunk<'_>) -> bool {
+    chunk.lines.iter().any(|(number, _)| number.is_some())
+}
+
+/// Ignore unchanged rows unless an excerpt would have no surviving line.
 pub(super) fn chunks<'a>(language: &LanguageSupport, hunks: &'a [Hunk]) -> Vec<Chunk<'a>> {
     let mut header = BoundedBuffer::new(0, 0);
     header.header(&hunks[0].file_path, language, Scope::Excerpt);
     let ordered = sorted_hunks(hunks);
-    let mut chunks = Vec::new();
-    let mut lines = Vec::new();
-    let mut bytes = header.bytes;
-    for (number, line) in ordered.into_iter().flat_map(Hunk::numbered_lines) {
-        if matches!(line, HunkLine::Context(_)) {
-            continue;
-        }
-        let mut row = BoundedBuffer::new(0, 0);
-        row.push_line(number, line);
-        if header.bytes + row.bytes > PAYLOAD_MAX_BYTES {
-            return Vec::new();
-        }
-        if bytes + row.bytes > PAYLOAD_MAX_BYTES {
-            chunks.push(Chunk { lines, bytes });
-            lines = Vec::new();
-            bytes = header.bytes;
-        }
-        lines.push((number, line));
-        bytes += row.bytes;
+    let changes = ordered
+        .iter()
+        .flat_map(|h| h.numbered_lines())
+        .filter(|(_, line)| !matches!(line, HunkLine::Context(_)));
+    let Some(parts) = pack(changes, header.bytes, Scope::Excerpt) else {
+        return Vec::new();
+    };
+    if parts.iter().all(has_number) {
+        return parts;
     }
-    if !lines.is_empty() {
-        chunks.push(Chunk { lines, bytes });
-    }
-    chunks
+    anchor_removals(language, &ordered, parts).unwrap_or_default()
 }
 
+/// Use the smallest numbered row in the adjacent stretch of context.
+/// A huge immediate neighbor can otherwise cost one request per removal.
+fn context<'a>(rows: &mut std::iter::Peekable<impl Iterator<Item = Row<'a>>>) -> Option<Row<'a>> {
+    std::iter::from_fn(|| rows.next_if(|(_, l)| matches!(l, HunkLine::Context(_))))
+        .min_by_key(row_bytes)
+}
+
+/// Count contiguous changes, preserving their context on both sides. Runs
+/// end at hunk boundaries even when there is no intervening context.
+fn change_runs(hunk: &Hunk) -> impl Iterator<Item = (usize, Option<Row<'_>>, Option<Row<'_>>)> {
+    let mut rows = hunk.numbered_lines().peekable();
+    let mut before = context(&mut rows);
+    std::iter::from_fn(move || {
+        rows.peek()?;
+        let count =
+            std::iter::from_fn(|| rows.next_if(|(_, l)| !matches!(l, HunkLine::Context(_))))
+                .count();
+        let after = context(&mut rows);
+        Some((count, std::mem::replace(&mut before, after), after))
+    })
+}
+
+/// Walk the original runs in step with the packed changes. Only repack
+/// removal-only parts, reserving a local surviving line on every piece.
+fn anchor_removals<'a>(
+    language: &LanguageSupport,
+    hunks: &[&'a Hunk],
+    parts: Vec<Chunk<'a>>,
+) -> Option<Vec<Chunk<'a>>> {
+    let mut header = BoundedBuffer::new(0, 0);
+    header.header(&hunks[0].file_path, language, Scope::Removals);
+    let mut result = Vec::new();
+    let mut runs = hunks.iter().flat_map(|hunk| change_runs(hunk)).peekable();
+    for part in parts {
+        let numbered = has_number(&part);
+        let mut rows = part.lines.as_slice();
+        while !rows.is_empty() {
+            let (remaining, before, after) = runs.peek_mut()?;
+            let (segment, rest) = rows.split_at(rows.len().min(*remaining));
+            rows = rest;
+            if !numbered {
+                let (anchor, first) = [(*after, false), (*before, true)]
+                    .into_iter()
+                    .filter_map(|(row, first)| Some((row?, first)))
+                    .min_by_key(|(row, _)| row_bytes(row))?;
+                let cost = header.bytes + row_bytes(&anchor);
+                for mut piece in pack(segment.iter().copied(), cost, Scope::Removals)? {
+                    if first {
+                        piece.lines.insert(0, anchor);
+                    } else {
+                        piece.lines.push(anchor);
+                    }
+                    append_removals(&mut result, piece, header.bytes);
+                }
+            }
+            *remaining -= segment.len();
+            if *remaining == 0 {
+                runs.next();
+            }
+        }
+        if numbered {
+            result.push(part);
+        }
+    }
+    Some(result)
+}
+
+/// A context line can separate two short removal runs. Keep it once,
+/// and pack adjacent runs together instead of issuing a request per run.
+fn append_removals<'a>(parts: &mut Vec<Chunk<'a>>, piece: Chunk<'a>, header: u64) {
+    if let Some(last) = parts.last_mut()
+        && matches!(last.scope, Scope::Removals)
+    {
+        let mut rows = piece.lines.as_slice();
+        let mut extra = piece.bytes - header;
+        if let Some((_, previous)) = last.lines.last()
+            && std::ptr::eq(*previous, rows[0].1)
+        {
+            extra -= row_bytes(&rows[0]);
+            rows = &rows[1..];
+        }
+        if last.bytes + extra <= PAYLOAD_MAX_BYTES {
+            last.lines.extend_from_slice(rows);
+            last.bytes += extra;
+            return;
+        }
+    }
+    parts.push(piece);
+}
+
+#[derive(Clone, Copy)]
 enum Scope {
     File,
     Diff,
     Excerpt,
+    Removals,
 }
 
 /// Pick the right scope sentence for this set of hunks.
