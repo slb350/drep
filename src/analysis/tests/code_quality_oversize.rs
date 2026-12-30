@@ -436,7 +436,7 @@ async fn deletion_only_excerpts_retain_a_numbered_location_or_fail_before_sendin
     assert_eq!(result.dropped_out_of_range, 0);
     // Two removal requests can cite the same surviving line. Acknowledging
     // one must not hide the other or survive a change to the removed code.
-    use crate::analysis::acknowledgements::{Store, apply_analyzed};
+    use crate::analysis::acknowledgements::{Store, apply, apply_analyzed};
     let source = [hunks.to_vec()];
     let mut first = result.findings;
     apply_analyzed(&mut first, &source, &Store::default());
@@ -456,6 +456,30 @@ async fn deletion_only_excerpts_retain_a_numbered_location_or_fail_before_sendin
     apply_analyzed(&mut edited, &[changed], &store);
     assert_eq!(edited.len(), 2);
     assert_eq!(request_count(&server).await, 2);
+    let mut removed = hunks.to_vec();
+    removed[0].lines[0] = HunkLine::Removed("c".repeat(150_000));
+    let mut edited = analyzer.analyze_file(&removed).await.findings;
+    apply_analyzed(&mut edited, std::slice::from_ref(&removed), &store);
+    assert_eq!(edited.len(), 2);
+    assert_ne!(edited[0].fingerprint, first[0].fingerprint);
+    assert_eq!(edited[1].fingerprint, first[1].fingerprint);
+    let mut reused = first.clone();
+    apply(&mut reused, &source, &store);
+    assert_eq!(reused, first[1..]);
+    let original = first.clone();
+    let mut smaller = source.clone();
+    smaller[0][0].lines.remove(1);
+    smaller[0][0].old_count -= 1;
+    apply(&mut first, &smaller, &store);
+    assert_eq!(first, original);
+    let mut ordinary = vec![first[0].clone()];
+    ordinary[0].fingerprint = None;
+    let changed = [removed];
+    apply(&mut ordinary, &changed, &Store::default());
+    store.insert(ordinary[0].fingerprint.clone().unwrap());
+    apply(&mut first, &changed, &store);
+    apply(&mut first, &changed, &store);
+    assert_eq!(first, original);
     hunks[0].lines.pop();
     hunks[0].new_count = 0;
     let failed = analyzer.analyze_files_live(&[&hunks]).await;
@@ -463,7 +487,7 @@ async fn deletion_only_excerpts_retain_a_numbered_location_or_fail_before_sendin
         failed.failed_files.get(Path::new("delete.py")),
         Some(FailureReason::PayloadTooLarge { .. })
     ));
-    assert_eq!(request_count(&server).await, 2);
+    assert_eq!(request_count(&server).await, 3);
 }
 
 #[test]

@@ -88,7 +88,7 @@ impl BoundedBuffer {
         match scope {
             Scope::File => self.push_str("Review the entire file."),
             Scope::Removals => self.push_str(
-                "Review removals (`-`). Cite a nearby numbered line only for defects caused by a removal.",
+                "Review removals (`-`) only. Cite a nearby numbered line. Here `+` is for reference.",
             ),
             Scope::Diff | Scope::Excerpt => {
                 self.push_str(if matches!(scope, Scope::Excerpt) {
@@ -351,11 +351,18 @@ fn change_runs(hunk: &Hunk) -> impl Iterator<Item = (usize, Option<Row<'_>>, Opt
     let mut before = context(&mut rows);
     std::iter::from_fn(move || {
         rows.peek()?;
-        let count =
+        let mut count = 0;
+        let added =
             std::iter::from_fn(|| rows.next_if(|(_, l)| !matches!(l, HunkLine::Context(_))))
-                .count();
+                .inspect(|_| count += 1)
+                .filter(|(n, _)| n.is_some())
+                .min_by_key(row_bytes);
         let after = context(&mut rows);
-        Some((count, std::mem::replace(&mut before, after), after))
+        let previous = std::mem::replace(&mut before, after);
+        // A complete replacement may have no unchanged lines. A short
+        // addition can serve as a reference, then gets its own normal review.
+        let reference = after.into_iter().chain(added).min_by_key(row_bytes);
+        Some((count, previous, reference))
     })
 }
 

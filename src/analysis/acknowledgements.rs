@@ -1,6 +1,7 @@
 //! Persistent, source-sensitive acknowledgement of rejected LLM findings.
 
-use std::collections::BTreeSet;
+use std::cell::OnceCell;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use anyhow::{Context, Result, anyhow};
@@ -117,6 +118,14 @@ pub(super) fn identify_removals<'a>(
     hunks: &[Hunk],
     lines: impl Iterator<Item = &'a HunkLine>,
 ) {
+    let digest = removal_digest(lines);
+    for finding in findings {
+        finding.fingerprint =
+            fingerprint(finding, hunks).map(|nearby| removal_key(&nearby, &digest));
+    }
+}
+
+fn removal_digest<'a>(lines: impl Iterator<Item = &'a HunkLine>) -> blake3::Hash {
     let mut source = blake3::Hasher::new();
     source.update(b"drep-removals-v1\0");
     for line in lines {
@@ -124,58 +133,96 @@ pub(super) fn identify_removals<'a>(
         source.update(line.content().as_bytes());
         source.update(b"\n");
     }
-    let digest = source.finalize();
-    for finding in findings {
-        finding.fingerprint = fingerprint(finding, hunks).map(|nearby| {
-            let mut hasher = blake3::Hasher::new();
-            hasher.update(nearby.as_bytes());
-            hasher.update(digest.as_bytes());
-            hasher.finalize().to_hex().to_string()
-        });
-    }
+    source.finalize()
 }
 
-/// Recompute fingerprints from the supplied source and remove adjudicated
-/// findings. Use [`apply_analyzed`] for fresh analyzer output so separate
-/// removal excerpts at the same line retain their own identities.
+fn removal_key(nearby: &str, digest: &blake3::Hash) -> String {
+    let mut hasher = blake3::Hasher::new();
+    hasher.update(nearby.as_bytes());
+    hasher.update(digest.as_bytes());
+    hasher.finalize().to_hex().to_string()
+}
+
+/// Revalidate findings against the supplied source. Unmatched findings
+/// retain their original identity and stay visible until reanalysis.
+/// For results just produced by the analyzer use [`apply_analyzed`].
 pub fn apply(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store) {
-    // A caller may reuse findings after editing the source.
-    for finding in findings.iter_mut() {
-        finding.fingerprint = None;
-    }
-    apply_analyzed(findings, by_file, store);
+    apply_with(findings, by_file, store, false);
 }
 
 /// Apply acknowledgements to fresh analyzer output for these exact hunks.
-/// This preserves removal fingerprints computed before merging the excerpts.
-/// It trusts existing fingerprints. For reused or edited findings use [`apply`].
+/// It trusts the removal fingerprints computed before merging excerpts.
+/// For reused or edited findings use [`apply`].
 pub fn apply_analyzed(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store) {
+    apply_with(findings, by_file, store, true);
+}
+
+fn apply_with(findings: &mut Vec<Finding>, by_file: &[Vec<Hunk>], store: &Store, fresh: bool) {
     if findings.is_empty() {
         return;
     }
-    let hunks_by_file: std::collections::BTreeMap<&Path, &[Hunk]> = by_file
+    let hunks_by_file: BTreeMap<_, _> = by_file
         .iter()
         .filter_map(|hunks| {
-            hunks
-                .first()
-                .map(|first| (first.file_path.as_path(), hunks.as_slice()))
+            let path = hunks.first()?.file_path.as_path();
+            Some((path, (hunks.as_slice(), OnceCell::new())))
         })
         .collect();
-    for finding in findings.iter_mut() {
-        // Removal excerpts already carry a source-specific fingerprint.
-        if finding.fingerprint.is_some() {
-            continue;
+    findings.retain_mut(|finding| {
+        let Some((hunks, removals)) = hunks_by_file.get(Path::new(&finding.file_path)) else {
+            return true;
+        };
+        let Some(prior) = &finding.fingerprint else {
+            finding.fingerprint = fingerprint(finding, hunks);
+            return finding
+                .fingerprint
+                .as_deref()
+                .is_none_or(|key| !store.contains(key));
+        };
+        if !store.contains(prior) {
+            return true;
         }
-        finding.fingerprint = hunks_by_file
-            .get(Path::new(&finding.file_path))
-            .and_then(|hunks| fingerprint(finding, hunks));
-    }
-    findings.retain(|finding| {
-        finding
-            .fingerprint
-            .as_deref()
-            .is_none_or(|fingerprint| !store.contains(fingerprint))
+        if fresh {
+            return false;
+        }
+        let Some(nearby) = fingerprint(finding, hunks) else {
+            return true;
+        };
+        if *prior == nearby {
+            return false;
+        }
+        // A stale key must never be replaced with the generic location key.
+        // Otherwise applying the same store twice could hide the finding.
+        removals
+            .get_or_init(|| removal_index(hunks))
+            .get(&finding.line)
+            .is_none_or(|digests| {
+                digests
+                    .iter()
+                    .all(|digest| removal_key(&nearby, digest) != *prior)
+            })
     });
+}
+
+/// Only replan when rechecking saved findings. Use the same overflow
+/// boundary as live review, and hash each removal excerpt once per file.
+fn removal_index(hunks: &[Hunk]) -> BTreeMap<u32, Vec<blake3::Hash>> {
+    use super::payload::{PAYLOAD_MAX_BYTES, RenderOutcome, chunks, render_within};
+    let mut index = BTreeMap::<u32, Vec<blake3::Hash>>::new();
+    if let Some(language) = crate::languages::detect(&hunks[0].file_path)
+        && let Some(RenderOutcome::TooLarge { .. }) =
+            render_within(language, hunks, PAYLOAD_MAX_BYTES)
+    {
+        for part in chunks(language, hunks) {
+            if let Some(lines) = part.removal_lines() {
+                let digest = removal_digest(lines);
+                for line in part.valid_lines() {
+                    index.entry(line).or_default().push(digest);
+                }
+            }
+        }
+    }
+    index
 }
 
 fn fingerprint(finding: &Finding, hunks: &[Hunk]) -> Option<String> {
@@ -369,7 +416,7 @@ mod tests {
         )]];
         apply(&mut first, &changed, &store);
         assert_eq!(first.len(), 1);
-        assert!(!store.contains(first[0].fingerprint.as_deref().unwrap()));
+        assert!(store.contains(first[0].fingerprint.as_deref().unwrap()));
     }
 
     #[test]

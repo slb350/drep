@@ -347,3 +347,30 @@ fn bounded_count_includes_wide_gutters_gaps_and_removed_utf8_after_overflow() {
         );
     }
 }
+
+#[test]
+fn a_complete_replacement_can_anchor_removals_to_a_short_added_line() {
+    use crate::analysis::payload::chunks;
+    let hunks = [Hunk {
+        file_path: "replaced.rs".into(),
+        old_start: 1,
+        new_start: 1,
+        old_count: 2,
+        new_count: 2,
+        lines: vec![
+            removed(&"a".repeat(150_000)),
+            removed(&"b".repeat(150_000)),
+            added(&"x".repeat(150_000)),
+            added("replacement()"),
+        ],
+    }];
+    let parts = chunks(rust(), &hunks);
+    assert_eq!(parts.len(), 3);
+    for (part, prefix) in parts.iter().zip(["a", "b"]) {
+        let text = part.render(&hunks[0].file_path, rust());
+        assert!(text.contains(&format!("-       | {prefix}")));
+        assert!(text.ends_with("+     2 | replacement()\n"));
+        assert_eq!(part.valid_lines(), [2].into());
+    }
+    assert_eq!(parts[2].valid_lines(), [1, 2].into());
+}
