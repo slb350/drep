@@ -43,20 +43,15 @@ cargo build --release                       # the git hooks run ./target/release
 Default to compatible `offload-build` workers for routine Cargo checks, builds
 and tests. Keep hooks and their executable in the checkout. Use homelab-1
 for mutations, with the documented pre-commit fallback only when unreachable.
-For Strix, stage the intended source tree with a Cargo local registry
-under `.cargo/local` containing the crates and index entries from
-`Cargo.lock`. Check the package checksums. In the disposable copy only,
-set `source.crates-io.replace-with = "offline"` and
-`source.offline.local-registry = ".cargo/local"` in `.cargo/config.toml`.
-Strix runs offline. Keep credentials and Git metadata out of the bundle.
-
-From that copy, preview with `offload --plan` and the arguments below.
-Check that both `auth_sources.rs` test modules and the registry are present.
-The override points CLI tests at the binary built in this job while
-Cargo keeps intermediates in a separate cache.
+For Strix, run from the checkout. Preview with `offload --plan` and the
+arguments below. Check that both `auth_sources.rs` test modules and
+`Cargo.lock` are included. The direct client automatically stages the
+locked dependencies in a temporary copy. Strix runs offline. The override
+points CLI tests at the binary built in this job while Cargo caches
+intermediates separately.
 
 ```sh
-offload --host strix --timeout 1800 --input . cargo test --locked --all-targets --all-features \
+offload --host strix --timeout 1800 cargo test --locked --all-targets --all-features \
   --config 'env.CARGO_BIN_EXE_drep="{job}/target/debug/drep"'
 ```
 
