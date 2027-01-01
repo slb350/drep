@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Keep the private sccache socket path short on workers with a deep
+  runtime directory. Mutation scratch and compiler caches stay on disk.
+
+### Changed
+
+- Renamed two Rust test modules so offline workers include both suites
+  while still excluding credential files.
+
 ## [3.3.1] - 2026-12-30
 
 ### Fixed

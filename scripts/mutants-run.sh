@@ -97,7 +97,12 @@ if [ "${DREP_MUTANTS_SCCACHE:-1}" != "0" ] &&
   if [ ! -L "$SCCACHE_CACHE_DIR" ]; then
     mkdir -p "$SCCACHE_CACHE_DIR"
     sock_base="${XDG_RUNTIME_DIR:-/tmp}"
-    if sock_dir="$(mktemp -d "${sock_base%/}/drep-scc.XXXXXX" 2>/dev/null)"; then
+    sock_template="${sock_base%/}/drep-scc.XXXXXX"
+    # sun_path holds bytes. Leave room for the socket name and terminator.
+    if [ "$(printf '%s' "$sock_template/s" | wc -c)" -ge 100 ]; then
+      sock_template="/tmp/drep-scc.XXXXXX"
+    fi
+    if sock_dir="$(mktemp -d "$sock_template" 2>/dev/null)"; then
       chmod 700 "$sock_dir" 2>/dev/null || true
       sock_path="$sock_dir/s"
       cache_size="${SCCACHE_CACHE_SIZE:-4G}"

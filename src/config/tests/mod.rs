@@ -5,8 +5,8 @@
 //! Every file here must be declared below — a file no `mod` declaration reaches
 //! is never compiled, and cargo does not warn about it.
 
+mod auth_sources;
 mod backends;
-mod credentials;
 mod env;
 mod fields;
 mod headers;

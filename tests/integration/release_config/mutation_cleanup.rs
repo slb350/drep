@@ -25,6 +25,7 @@ fn run_with_fake_cargo(
         .env("MUTANTS_OUT_DIR", temp.join("out"))
         .env("DREP_MUTANTS_SCCACHE", "0")
         .env_remove("DREP_MUTANTS_HOST_LOCK")
+        .env_remove("DREP_MUTANTS_HOST_LOCK_WAIT_SECONDS")
         .env_remove("DREP_MUTANTS_RESULT_TOKEN");
     for (key, value) in extra_env {
         command.env(key, value);
@@ -279,6 +280,7 @@ fn mutation_runner_disables_debuginfo_and_detects_nextest() {
             .env("MUTANTS_OUT_DIR", temp.path().join(format!("out-{label}")))
             .env("DREP_MUTANTS_SCCACHE", "0")
             .env_remove("DREP_MUTANTS_HOST_LOCK")
+            .env_remove("DREP_MUTANTS_HOST_LOCK_WAIT_SECONDS")
             .env_remove("DREP_MUTANTS_RESULT_TOKEN")
             .env_remove("DREP_MUTANTS_TEST_TOOL")
             .env_remove("CARGO_PROFILE_TEST_DEBUG")
@@ -321,7 +323,7 @@ fn mutation_runner_disables_debuginfo_and_detects_nextest() {
 
 /// On a machine with `sccache` installed, `mutants-run.sh` routes rustc through
 /// a persistent bounded cache beside the checkout using a private per-run Unix
-/// socket under `$RUN_SCRATCH`, caps per-worker test threads, and stops its
+/// socket outside `$RUN_SCRATCH`, caps per-worker test threads, and stops its
 /// sccache server on exit.
 #[cfg(unix)]
 #[test]
@@ -330,6 +332,9 @@ fn mutation_runner_configures_and_stops_private_sccache() {
     let scratch = temp.path().join("scratch");
     let fake_bin = temp.path().join("fake-bin");
     std::fs::create_dir_all(&fake_bin).expect("fake bin");
+    // Offload workers can supply a runtime directory longer than sun_path.
+    let runtime = temp.path().join("r".repeat(100));
+    std::fs::create_dir(&runtime).expect("long runtime directory");
     let sccache_log = temp.path().join("sccache.log");
     common::write_executable(
         &fake_bin.join("sccache"),
@@ -348,6 +353,7 @@ fn mutation_runner_configures_and_stops_private_sccache() {
         ])
         .env("CAPTURE", &capture)
         .env("SCCACHE_LOG", &sccache_log)
+        .env("XDG_RUNTIME_DIR", &runtime)
         .env("DREP_MUTANTS_TMPDIR", &scratch)
         .env("MUTANTS_OUT_DIR", temp.path().join("out"))
         .env("DREP_MUTANTS_TEST_TOOL", "cargo")
@@ -360,6 +366,7 @@ fn mutation_runner_configures_and_stops_private_sccache() {
             ),
         )
         .env_remove("DREP_MUTANTS_HOST_LOCK")
+        .env_remove("DREP_MUTANTS_HOST_LOCK_WAIT_SECONDS")
         .env_remove("DREP_MUTANTS_RESULT_TOKEN")
         .env_remove("DREP_MUTANTS_SCCACHE")
         .env_remove("RUSTC_WRAPPER")
