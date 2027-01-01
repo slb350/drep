@@ -32,7 +32,7 @@ cargo build --release                       # the git hooks run ./target/release
 
 ./scripts/mutants-staged.sh                 # the staged diff, what the hook runs
 ./scripts/mutants-remote.sh                 # an explicit full sweep on homelab-1
-./scripts/mutants-run.sh                    # an explicit local full sweep
+./scripts/mutants-run.sh                    # worker verdict, invoked by the remote launcher
 
 ./target/release/drep doctor                # what will run in this repository; an
                                             # `anthropic` provider is tagged in the listing
@@ -40,13 +40,14 @@ cargo build --release                       # the git hooks run ./target/release
 ./target/release/drep lint-docs --fail-on error
 ```
 
-For `offload` workers that separate Cargo's build and target directories,
-point the CLI tests at the binary from the same job. The launcher expands
-`{job}` to the isolated checkout. Keep the normal local and CI commands above.
-
-```sh
-offload cargo test --locked --all-targets --all-features --config 'env.CARGO_BIN_EXE_drep="{job}/target/debug/drep"'
-```
+Default to compatible `offload-build` workers for routine Cargo checks, builds
+and tests. Keep hooks and their executable in the checkout. Use homelab-1
+for mutations, with the documented pre-commit fallback only when unreachable.
+The CLI tests need `CARGO_BIN_EXE_drep` to resolve to the binary built
+in the same job. Workers with separate build and target directories need
+a Cargo override for that path. The current worker launcher rejects
+`--config`, so use the full `cargo test` command above in the local
+checkout when no compatible worker is available.
 
 Distribution, when `dist-workspace.toml` changes:
 
